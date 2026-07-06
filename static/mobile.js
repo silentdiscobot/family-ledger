@@ -8,16 +8,19 @@ const state = {
   summary: null,
   records: [],
   currentUser: null,
+  dayRecords: [],
+  selectedDate: "",
 };
 
 const money = new Intl.NumberFormat("zh-CN", {
   style: "currency",
   currency: "CNY",
-  maximumFractionDigits: 0,
+  maximumFractionDigits: 2,
 });
 
 const today = new Date();
 const currentMonth = today.toISOString().slice(0, 7);
+let selectedMonth = currentMonth;
 
 function $(selector) {
   return document.querySelector(selector);
@@ -63,6 +66,8 @@ function renderRecords(selector, rows) {
           <div class="list-item">
             <span>${item.category_name || "转账"}<small>${item.occurred_on} · ${item.account_name} · ${item.member_name} ${item.note || ""}</small></span>
             <strong class="${amountClass}">${sign}${money.format(item.amount)}</strong>
+            <button class="mini-edit" type="button" data-mobile-edit-menu-transaction="${item.id}">修改</button>
+            <button class="mini-danger" type="button" data-delete-transaction="${item.id}">删除</button>
           </div>
         `;
       })
@@ -113,6 +118,123 @@ function renderPie() {
     .join("");
 }
 
+function renderDailyCalendar() {
+  const calendar = $("#mDailyCalendar");
+  if (!calendar || !state.summary) return;
+
+  const [year, month] = state.summary.month.split("-").map(Number);
+  const firstWeekday = new Date(year, month - 1, 1).getDay();
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const dailyTotals = new Map();
+  state.summary.trend.forEach((row) => {
+    const day = Number(row.occurred_on.slice(-2));
+    const totals = dailyTotals.get(day) || { income: 0, expense: 0 };
+    if (row.type === "income" || row.type === "expense") totals[row.type] += Number(row.total);
+    dailyTotals.set(day, totals);
+  });
+
+  const todayKey = today.toISOString().slice(0, 10);
+  const cells = Array.from({ length: firstWeekday }, () => '<div class="mobile-calendar-day is-empty" aria-hidden="true"></div>');
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const totals = dailyTotals.get(day) || { income: 0, expense: 0 };
+    const dateKey = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const amounts = [
+      totals.income > 0 ? `<span class="is-income">+${money.format(totals.income)}</span>` : "",
+      totals.expense > 0 ? `<span class="is-expense">-${money.format(totals.expense)}</span>` : "",
+    ].join("");
+    cells.push(`
+      <button class="mobile-calendar-day${dateKey === todayKey ? " is-today" : ""}" type="button" data-mobile-calendar-date="${dateKey}" aria-label="查看 ${dateKey} 流水">
+        <span class="mobile-calendar-date">${day}</span>
+        <div class="mobile-calendar-amounts">${amounts}</div>
+      </button>
+    `);
+  }
+  calendar.innerHTML = cells.join("");
+}
+
+function canEditTransactions() {
+  return ["super_admin", "household_admin", "editor"].includes(state.currentUser?.role);
+}
+
+function renderMobileDayRecords() {
+  const list = $("#mDayRecordsList");
+  list.innerHTML = state.dayRecords.length
+    ? state.dayRecords.map((item) => `
+        <button class="mobile-day-record" type="button" data-mobile-edit-transaction="${item.id}" ${canEditTransactions() ? "" : "disabled"}>
+          <span><strong>${item.category_name || "转账"}</strong><small>${item.account_name}${item.to_account_name ? ` → ${item.to_account_name}` : ""} · ${item.member_name}${item.note ? ` · ${item.note}` : ""}</small></span>
+          <b class="${item.type === "income" ? "income" : item.type === "expense" ? "expense" : ""}">${item.type === "income" ? "+" : item.type === "expense" ? "-" : ""}${money.format(item.amount)}</b>
+        </button>
+      `).join("")
+    : '<p class="muted">当天暂无流水。</p>';
+}
+
+async function openMobileDayRecords(dateKey) {
+  state.selectedDate = dateKey;
+  state.dayRecords = await api(`/api/transactions?start=${dateKey}&end=${dateKey}`);
+  $("#mDayRecordsTitle").textContent = `${dateKey} 流水`;
+  $("#mAddDayTransaction").classList.toggle("hidden", !canEditTransactions());
+  renderMobileDayRecords();
+  if (!$("#mDayRecordsDialog").open) $("#mDayRecordsDialog").showModal();
+}
+
+function syncMobileEditFields() {
+  const form = $("#mEditTransactionForm");
+  const type = form.querySelector('[name="type"]').value;
+  const category = form.querySelector('[name="category_id"]');
+  category.innerHTML = type === "transfer" ? '<option value="">转账</option>' : optionList(typedCategories(type));
+  category.disabled = type === "transfer";
+  form.querySelector(".m-edit-to-account").classList.toggle("hidden", type !== "transfer");
+}
+
+function selectMobileTransactionForEdit(id) {
+  const item = [...state.dayRecords, ...state.records, ...(state.summary?.recent || [])].find((row) => row.id === Number(id));
+  if (!item || !canEditTransactions()) return;
+  const form = $("#mEditTransactionForm");
+  const field = (name) => form.querySelector(`[name="${name}"]`);
+  field("type").value = item.type;
+  field("account_id").innerHTML = optionList(state.accounts);
+  field("to_account_id").innerHTML = optionList(state.accounts);
+  field("member_id").innerHTML = optionList(state.members);
+  syncMobileEditFields();
+  field("id").value = item.id;
+  field("amount").value = item.amount;
+  field("category_id").value = item.category_id || "";
+  field("account_id").value = item.account_id;
+  field("to_account_id").value = item.to_account_id || "";
+  field("member_id").value = item.member_id;
+  field("occurred_on").value = item.occurred_on;
+  field("note").value = item.note || "";
+  $("#mTransactionFormTitle").textContent = "修改流水";
+  $("#mManualEntryTitle").textContent = "修改详情";
+  $("#mDayTextEntrySection").classList.add("hidden");
+  form.querySelector('button[type="submit"]').textContent = "保存修改";
+  $("#mDeleteEditingTransaction").classList.remove("hidden");
+  $("#mDayRecordsDialog").close();
+  $("#mEditTransactionDialog").showModal();
+}
+
+function openCreateMobileDayTransaction() {
+  if (!canEditTransactions()) return;
+  const form = $("#mEditTransactionForm");
+  const field = (name) => form.querySelector(`[name="${name}"]`);
+  form.reset();
+  field("id").value = "";
+  field("type").value = "expense";
+  field("account_id").innerHTML = optionList(state.accounts);
+  field("to_account_id").innerHTML = optionList(state.accounts);
+  field("member_id").innerHTML = optionList(state.members);
+  syncMobileEditFields();
+  if (state.currentUser?.member_id) field("member_id").value = state.currentUser.member_id;
+  field("occurred_on").value = state.selectedDate;
+  $("#mTransactionFormTitle").textContent = "新增流水";
+  $("#mManualEntryTitle").textContent = "手动记账";
+  $("#mDayTextEntrySection").classList.remove("hidden");
+  form.querySelector('button[type="submit"]').textContent = "保存新增";
+  $("#mDeleteEditingTransaction").classList.add("hidden");
+  $("#mDayRecordsDialog").close();
+  $("#mEditTransactionDialog").showModal();
+}
+
 function renderStats() {
   if (!state.summary) return;
   $("#mIncome").textContent = money.format(state.summary.income);
@@ -122,6 +244,7 @@ function renderStats() {
   renderPie();
   renderBarList("#mCategoryBars", state.summary.categoryTotals.filter((row) => row.type === "expense"), "category", "total");
   renderBarList("#mMemberBars", state.summary.memberTotals.map((row) => ({ ...row, color: "#5eead4" })), "name", "expense");
+  renderDailyCalendar();
   renderRecords("#mRecent", state.summary.recent || []);
   renderRecords("#mRecords", state.records);
 }
@@ -252,9 +375,9 @@ function parseTextEntry(rawText) {
 
 async function load() {
   const [bootstrap, summary, records] = await Promise.all([
-    api(`/api/bootstrap?month=${currentMonth}`),
-    api(`/api/summary?month=${currentMonth}`),
-    api("/api/transactions"),
+    api(`/api/bootstrap?month=${selectedMonth}`),
+    api(`/api/summary?month=${selectedMonth}`),
+    api(`/api/transactions?start=${selectedMonth}-01&end=${selectedMonth}-31`),
   ]);
   Object.assign(state, bootstrap, { summary, records });
   renderAll();
@@ -296,9 +419,15 @@ document.querySelectorAll(".subtabs button").forEach((button) => {
 
 document.querySelectorAll("#mTransactionForm input[name='type']").forEach((input) => input.addEventListener("change", renderSelects));
 
+$("#mMonthInput").value = selectedMonth;
+$("#mMonthInput").addEventListener("change", async (event) => {
+  selectedMonth = event.currentTarget.value || currentMonth;
+  await load();
+});
+
 bindPostForm("#mTransactionForm", "/api/transactions", "已保存", (data) => ({ ...data, occurred_on: data.occurred_on || today.toISOString().slice(0, 10) }));
-bindPostForm("#mBudgetForm", "/api/budgets", "预算已保存", (data) => ({ month: currentMonth, amount: data.amount }));
-bindPostForm("#mCategoryBudgetForm", "/api/budgets", "分类预算已保存", (data) => ({ month: currentMonth, category_id: data.category_id, amount: data.amount }));
+bindPostForm("#mBudgetForm", "/api/budgets", "预算已保存", (data) => ({ month: selectedMonth, amount: data.amount }));
+bindPostForm("#mCategoryBudgetForm", "/api/budgets", "分类预算已保存", (data) => ({ month: selectedMonth, category_id: data.category_id, amount: data.amount }));
 bindPostForm("#mCategoryForm", "/api/categories", "分类已添加", (data) => ({ ...data, color: "#38bdf8" }));
 bindPostForm("#mMemberForm", "/api/members", "成员已添加");
 bindPostForm("#mMemberAccountForm", "/api/member-accounts", "成员登录账号已创建");
@@ -319,14 +448,22 @@ $("#mHouseholdNameForm").addEventListener("submit", async (event) => {
 
 $("#mTextEntryForm").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const form = event.currentTarget;
   try {
-    const data = parseTextEntry(new FormData(event.currentTarget).get("text") || "");
-    await api("/api/transactions", { method: "POST", body: JSON.stringify(data) });
-    event.currentTarget.reset();
-    toast("文字记账已保存");
-    await load();
+    const text = new FormData(form).get("text") || "";
+    const result = await api("/api/text-transactions", { method: "POST", body: JSON.stringify({ text }) });
+    form.reset();
+    toast(`已保存：${result.account} · ${result.category} · ${result.note}`);
+    await load().catch((error) => console.error("refresh after text entry failed", error));
   } catch (error) {
-    toast("没有识别到完整记账信息");
+    const message = error.message.includes("missing amount")
+      ? "没有识别到金额"
+      : error.message.includes("forbidden")
+        ? "当前账号没有记账权限"
+        : error.message.includes("missing member")
+          ? "需要先创建家庭成员"
+          : "记录失败，请刷新页面后重试";
+    toast(message);
   }
 });
 
@@ -341,6 +478,73 @@ $("#mImportForm").addEventListener("submit", async (event) => {
   await load();
 });
 
+$("#mDailyCalendar").addEventListener("click", (event) => {
+  const day = event.target.closest("[data-mobile-calendar-date]");
+  if (day) openMobileDayRecords(day.dataset.mobileCalendarDate).catch(() => toast("当天流水加载失败"));
+});
+
+$("#mDayRecordsDialog").addEventListener("click", (event) => {
+  const editButton = event.target.closest("[data-mobile-edit-transaction]");
+  if (editButton) selectMobileTransactionForEdit(editButton.dataset.mobileEditTransaction);
+  if (event.target.closest("[data-close-mobile-day-dialog]")) $("#mDayRecordsDialog").close();
+});
+$("#mAddDayTransaction").addEventListener("click", openCreateMobileDayTransaction);
+$("#mDayTextEntryForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const text = new FormData(form).get("text") || "";
+  try {
+    await api("/api/text-transactions", { method: "POST", body: JSON.stringify({ text, occurred_on: state.selectedDate }) });
+    form.reset();
+    $("#mEditTransactionDialog").close();
+    toast("文字记账已保存");
+    await load();
+    await openMobileDayRecords(state.selectedDate);
+  } catch (error) {
+    toast(error.message.includes("missing amount") ? "没有识别到金额" : "文字记账失败");
+  }
+});
+
+$("#mEditTransactionDialog").addEventListener("click", (event) => {
+  if (event.target.closest("[data-close-mobile-edit-dialog]")) $("#mEditTransactionDialog").close();
+});
+
+$("#mEditTransactionForm").querySelector('[name="type"]').addEventListener("change", syncMobileEditFields);
+$("#mEditTransactionForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const id = data.id;
+  delete data.id;
+  try {
+    await api(id ? `/api/transactions/${id}` : "/api/transactions", { method: id ? "PATCH" : "POST", body: JSON.stringify(data) });
+    toast(id ? "流水已更新" : "流水已新增");
+    $("#mEditTransactionDialog").close();
+    selectedMonth = data.occurred_on.slice(0, 7);
+    $("#mMonthInput").value = selectedMonth;
+    await load();
+    await openMobileDayRecords(data.occurred_on);
+  } catch (error) {
+    toast("修改失败，请检查输入");
+  }
+});
+
+async function deleteMobileTransaction(id) {
+  if (!window.confirm("确定删除这条流水吗？账户余额将同步恢复。")) return;
+  try {
+    await api(`/api/transactions/${id}`, { method: "DELETE" });
+    if ($("#mEditTransactionDialog").open) $("#mEditTransactionDialog").close();
+    if ($("#mDayRecordsDialog").open) $("#mDayRecordsDialog").close();
+    toast("流水已删除");
+    await load();
+  } catch (error) {
+    toast("删除失败");
+  }
+}
+
+$("#mDeleteEditingTransaction").addEventListener("click", () => {
+  deleteMobileTransaction($("#mEditTransactionForm").querySelector('[name="id"]').value);
+});
+
 $("#mFilterForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const params = new URLSearchParams();
@@ -352,11 +556,23 @@ $("#mFilterForm").addEventListener("submit", async (event) => {
 });
 
 document.addEventListener("click", async (event) => {
+  const editTransactionButton = event.target.closest("[data-mobile-edit-menu-transaction]");
+  if (editTransactionButton) {
+    const item = [...state.records, ...(state.summary?.recent || [])].find((row) => row.id === Number(editTransactionButton.dataset.mobileEditMenuTransaction));
+    if (item) state.selectedDate = item.occurred_on;
+    selectMobileTransactionForEdit(editTransactionButton.dataset.mobileEditMenuTransaction);
+    return;
+  }
+  const transactionButton = event.target.closest("[data-delete-transaction]");
+  if (transactionButton) {
+    await deleteMobileTransaction(transactionButton.dataset.deleteTransaction);
+    return;
+  }
   const recurringButton = event.target.closest("[data-generate-recurring]");
   if (recurringButton) {
     await api(`/api/recurring/${recurringButton.dataset.generateRecurring}/generate`, {
       method: "POST",
-      body: JSON.stringify({ month: currentMonth }),
+      body: JSON.stringify({ month: selectedMonth }),
     });
     toast("已生成本月流水");
     await load();

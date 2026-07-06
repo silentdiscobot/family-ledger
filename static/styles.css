@@ -309,6 +309,308 @@ textarea:focus {
   margin-bottom: 16px;
 }
 
+.calendar-legend {
+  display: flex;
+  gap: 18px;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.calendar-tools {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.calendar-month-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.calendar-month-picker input {
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.calendar-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.calendar-legend-income,
+.calendar-income {
+  color: #15945f;
+}
+
+.calendar-legend-expense,
+.calendar-expense {
+  color: #dc4456;
+}
+
+.calendar-scroll {
+  overflow-x: auto;
+}
+
+.finance-calendar {
+  min-width: 700px;
+}
+
+.calendar-weekdays,
+.calendar-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.calendar-weekdays {
+  border-bottom: 1px solid rgba(125, 188, 232, 0.28);
+  border-radius: 14px 14px 0 0;
+  overflow: hidden;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.calendar-weekdays span {
+  padding: 10px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.calendar-days {
+  overflow: hidden;
+  border-radius: 0 0 14px 14px;
+}
+
+.calendar-day {
+  appearance: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-height: 82px;
+  padding: 8px;
+  border: 0;
+  border-right: 1px solid rgba(125, 188, 232, 0.2);
+  border-bottom: 1px solid rgba(125, 188, 232, 0.2);
+  background: rgba(255, 255, 255, 0.44);
+}
+
+.calendar-day:nth-child(7n) {
+  border-right: 0;
+}
+
+.calendar-day:hover {
+  background: rgba(219, 244, 255, 0.78);
+}
+
+.calendar-day.is-empty {
+  background: rgba(226, 242, 249, 0.28);
+}
+
+.calendar-date {
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.calendar-day.is-today .calendar-date {
+  color: white;
+  background: var(--blue-dark);
+}
+
+.calendar-amounts {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.records-dialog {
+  width: min(760px, calc(100vw - 32px));
+  max-height: min(820px, calc(100vh - 32px));
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  color: var(--text);
+  background: rgba(248, 253, 255, 0.97);
+  box-shadow: 0 30px 90px rgba(15, 39, 66, 0.3);
+}
+
+.records-dialog::backdrop {
+  background: rgba(15, 39, 66, 0.44);
+  backdrop-filter: blur(5px);
+}
+
+.dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.dialog-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.compact-btn {
+  min-height: 40px;
+  padding: 0 14px;
+}
+
+.dialog-head h2,
+.edit-transaction-form h3 {
+  margin: 0;
+}
+
+.dialog-close {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text);
+  font-size: 26px;
+  background: rgba(219, 240, 250, 0.86);
+  cursor: pointer;
+}
+
+.day-records-list {
+  display: grid;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.day-record-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--text);
+  text-align: left;
+  background: rgba(255, 255, 255, 0.76);
+  cursor: pointer;
+}
+
+.day-record-item span,
+.day-record-item small {
+  display: block;
+}
+
+.day-record-item small {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.edit-transaction-form {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.dialog-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+
+.dialog-form-grid label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.dialog-note {
+  grid-column: 1 / -1;
+}
+
+.edit-record-dialog .edit-transaction-form {
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+}
+
+.dialog-entry-section {
+  padding: 16px;
+  border: 1px solid rgba(125, 188, 232, 0.28);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.56);
+}
+
+.dialog-entry-section + .dialog-entry-section {
+  margin-top: 14px;
+}
+
+.dialog-entry-section h3 {
+  margin: 0 0 12px;
+}
+
+.dialog-text-entry-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.dialog-text-entry-form textarea {
+  min-height: 72px;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.table-delete-btn,
+.table-edit-btn {
+  padding: 6px 10px;
+  border: 1px solid rgba(220, 68, 86, 0.25);
+  border-radius: 10px;
+  color: #c9364a;
+  font-weight: 800;
+  background: rgba(255, 239, 242, 0.82);
+  cursor: pointer;
+}
+
+.table-edit-btn {
+  color: #1674a8;
+  border-color: rgba(56, 189, 248, 0.28);
+  background: rgba(232, 248, 255, 0.9);
+}
+
+.table-row-actions {
+  display: flex;
+  gap: 6px;
+}
+
 .entry-form {
   display: grid;
   gap: 14px;

@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>家庭记账</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=20260706-5">
   </head>
   <body>
     <div class="app-shell">
@@ -103,17 +103,27 @@
             </article>
           </div>
           <div class="content-grid">
-            <article class="panel glass wide">
+            <article class="panel glass wide calendar-panel">
               <div class="panel-head">
                 <div>
-                  <p class="eyebrow">Recent</p>
-                  <h2>最近流水</h2>
+                  <p class="eyebrow">Daily Cash Flow</p>
+                  <h2>每日收支日历</h2>
+                </div>
+                <div class="calendar-tools">
+                  <label class="calendar-month-picker">月份<input id="calendarMonthInput" type="month"></label>
+                  <div class="calendar-legend" aria-label="金额颜色说明">
+                    <span class="calendar-legend-income">收入</span>
+                    <span class="calendar-legend-expense">支出</span>
+                  </div>
                 </div>
               </div>
-              <div class="table-wrap compact">
-                <table>
-                  <tbody id="recentRows"></tbody>
-                </table>
+              <div class="calendar-scroll">
+                <div class="finance-calendar">
+                  <div class="calendar-weekdays" aria-hidden="true">
+                    <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+                  </div>
+                  <div id="dailyCalendar" class="calendar-days"></div>
+                </div>
               </div>
             </article>
           </div>
@@ -128,9 +138,9 @@
               </div>
             </div>
             <form id="textEntryForm" class="text-entry-form">
-              <label>文字记账<textarea name="text" rows="2" placeholder="例如：支付宝早饭4.5、微信买菜32、工资8000"></textarea></label>
+              <label>文字记账<textarea name="text" rows="2" placeholder="例如：支付宝早餐一个鸡蛋3.5元"></textarea></label>
               <button class="primary-btn" type="submit">识别并记录</button>
-              <p id="textEntryHint" class="muted">会自动识别金额、账户、分类和备注。</p>
+              <p id="textEntryHint" class="muted">会自动识别并补建账户、分类，同时提取备注与金额。</p>
             </form>
             <form id="transactionForm" class="entry-form">
               <div class="segmented">
@@ -190,6 +200,7 @@
                     <th>成员</th>
                     <th>备注</th>
                     <th>金额</th>
+                    <th>操作</th>
                   </tr>
                 </thead>
                 <tbody id="transactionRows"></tbody>
@@ -451,7 +462,50 @@
       </main>
     </div>
 
+    <dialog id="dayRecordsDialog" class="records-dialog">
+      <div class="dialog-head">
+        <div><p class="eyebrow">Daily Records</p><h2 id="dayRecordsTitle">当日流水</h2></div>
+        <div class="dialog-head-actions">
+          <button id="addDayTransaction" class="primary-btn compact-btn" type="button">新增记录</button>
+          <button class="dialog-close" data-close-day-dialog type="button" aria-label="关闭">×</button>
+        </div>
+      </div>
+      <div id="dayRecordsList" class="day-records-list"></div>
+    </dialog>
+    <dialog id="editTransactionDialog" class="records-dialog edit-record-dialog">
+      <div class="dialog-head">
+        <div><p class="eyebrow">Record</p><h2 id="transactionFormTitle">修改流水</h2></div>
+        <button class="dialog-close" data-close-edit-dialog type="button" aria-label="关闭修改">×</button>
+      </div>
+      <section id="dayTextEntrySection" class="dialog-entry-section hidden">
+        <h3>文字记账</h3>
+        <form id="dayTextEntryForm" class="dialog-text-entry-form">
+          <textarea name="text" rows="2" placeholder="例如：支付宝早餐一个鸡蛋3.5元" required></textarea>
+          <button class="primary-btn" type="submit">识别并记录</button>
+        </form>
+      </section>
+      <section class="dialog-entry-section">
+        <h3 id="manualEntryTitle">修改详情</h3>
+        <form id="editTransactionForm" class="edit-transaction-form">
+        <input name="id" type="hidden">
+        <div class="dialog-form-grid">
+          <label>类型<select name="type"><option value="expense">支出</option><option value="income">收入</option><option value="transfer">转账</option></select></label>
+          <label>金额<input name="amount" type="number" min="0.01" step="0.01" required></label>
+          <label>分类<select name="category_id"></select></label>
+          <label>账户<select name="account_id"></select></label>
+          <label class="edit-to-account hidden">转入账户<select name="to_account_id"></select></label>
+          <label>成员<select name="member_id"></select></label>
+          <label>日期<input name="occurred_on" type="date" required></label>
+          <label class="dialog-note">备注<input name="note"></label>
+        </div>
+        <div class="dialog-actions">
+          <button class="primary-btn" type="submit">保存修改</button>
+          <button id="deleteEditingTransaction" class="danger-btn" type="button">删除流水</button>
+        </div>
+        </form>
+      </section>
+    </dialog>
     <div id="toast" class="toast"></div>
-    <script src="{{ url_for('static', filename='app.js') }}"></script>
+    <script src="{{ url_for('static', filename='app.js') }}?v=20260706-5"></script>
   </body>
 </html>

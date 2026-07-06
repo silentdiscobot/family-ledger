@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import random
 import re
 import sqlite3
@@ -486,6 +487,17 @@ def apply_account_effect(db: sqlite3.Connection, tx_type: str, amount: float, ac
         db.execute("UPDATE accounts SET balance = balance + ? WHERE id = ? AND household_id = ?", (amount, to_account_id, household_id))
 
 
+def reverse_account_effect(db: sqlite3.Connection, tx_type: str, amount: float, account_id: int, to_account_id: int | None = None) -> None:
+    household_id = current_household_id()
+    if tx_type == "income":
+        db.execute("UPDATE accounts SET balance = balance - ? WHERE id = ? AND household_id = ?", (amount, account_id, household_id))
+    elif tx_type == "expense":
+        db.execute("UPDATE accounts SET balance = balance + ? WHERE id = ? AND household_id = ?", (amount, account_id, household_id))
+    elif tx_type == "transfer" and to_account_id:
+        db.execute("UPDATE accounts SET balance = balance + ? WHERE id = ? AND household_id = ?", (amount, account_id, household_id))
+        db.execute("UPDATE accounts SET balance = balance - ? WHERE id = ? AND household_id = ?", (amount, to_account_id, household_id))
+
+
 def transaction_select(where: str = "", params: tuple = (), limit: int = 200) -> list[dict]:
     sql = f"""
         SELECT t.*, c.name AS category_name, c.color AS category_color,
@@ -832,6 +844,223 @@ def transactions():
         params.extend([keyword, keyword, keyword, keyword])
     where = f"AND {' AND '.join(clauses)}" if clauses else ""
     return jsonify(transaction_select(where, tuple(params), limit=500))
+
+
+@app.route("/api/transactions/<int:transaction_id>", methods=["PATCH", "DELETE"])
+def update_transaction(transaction_id: int):
+    if not can_write_data():
+        return forbidden()
+    db = get_db()
+    household_id = current_household_id()
+    existing = db.execute(
+        "SELECT * FROM transactions WHERE id = ? AND household_id = ?",
+        (transaction_id, household_id),
+    ).fetchone()
+    if not existing:
+        return jsonify({"error": "not found"}), 404
+
+    if request.method == "DELETE":
+        reverse_account_effect(db, existing["type"], existing["amount"], existing["account_id"], existing["to_account_id"])
+        db.execute("DELETE FROM transactions WHERE id = ? AND household_id = ?", (transaction_id, household_id))
+        db.commit()
+        return jsonify({"ok": True})
+
+    data = request.get_json(force=True)
+    tx_type = data.get("type", existing["type"])
+    if tx_type not in {"income", "expense", "transfer"}:
+        return jsonify({"error": "invalid type"}), 400
+    amount = float(data.get("amount", existing["amount"]))
+    if amount <= 0:
+        return jsonify({"error": "invalid amount"}), 400
+    category_id = data.get("category_id") or None
+    account_id = int(data.get("account_id", existing["account_id"]))
+    to_account_id = int(data["to_account_id"]) if data.get("to_account_id") else None
+    member_id = int(data.get("member_id", existing["member_id"]))
+    occurred_on = data.get("occurred_on") or existing["occurred_on"]
+    note = (data.get("note") or "").strip()
+
+    if tx_type == "transfer":
+        category_id = None
+        if not to_account_id or to_account_id == account_id:
+            return jsonify({"error": "invalid transfer account"}), 400
+    else:
+        to_account_id = None
+
+    account_ids = [account_id] + ([to_account_id] if to_account_id else [])
+    placeholders = ",".join("?" for _ in account_ids)
+    valid_accounts = db.execute(
+        f"SELECT COUNT(*) AS total FROM accounts WHERE household_id = ? AND id IN ({placeholders})",
+        (household_id, *account_ids),
+    ).fetchone()["total"]
+    if valid_accounts != len(account_ids):
+        return jsonify({"error": "invalid account"}), 400
+    if not db.execute("SELECT 1 FROM members WHERE id = ? AND household_id = ?", (member_id, household_id)).fetchone():
+        return jsonify({"error": "invalid member"}), 400
+    if category_id and not db.execute(
+        "SELECT 1 FROM categories WHERE id = ? AND household_id = ? AND type = ?",
+        (category_id, household_id, tx_type),
+    ).fetchone():
+        return jsonify({"error": "invalid category"}), 400
+
+    reverse_account_effect(db, existing["type"], existing["amount"], existing["account_id"], existing["to_account_id"])
+    db.execute(
+        """
+        UPDATE transactions
+        SET type = ?, amount = ?, category_id = ?, account_id = ?, to_account_id = ?,
+            member_id = ?, note = ?, occurred_on = ?
+        WHERE id = ? AND household_id = ?
+        """,
+        (tx_type, amount, category_id, account_id, to_account_id, member_id, note, occurred_on, transaction_id, household_id),
+    )
+    apply_account_effect(db, tx_type, amount, account_id, to_account_id)
+    db.commit()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/text-transactions", methods=["POST"])
+def create_text_transaction():
+    if not can_write_data():
+        return forbidden()
+    data = request.get_json(force=True)
+    original = (data.get("text") or "").strip()
+    amount_matches = list(re.finditer(r"(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*(?:元|块|rmb|RMB)?", original))
+    if not amount_matches:
+        return jsonify({"error": "missing amount"}), 400
+    amount_match = amount_matches[-1]
+    amount = float(amount_match.group(1))
+    if amount <= 0:
+        return jsonify({"error": "missing amount"}), 400
+
+    household_id = current_household_id()
+    db = get_db()
+    income_words = ("工资", "薪水", "薪资", "奖金", "收入", "到账", "入账", "收款", "进账", "回款", "利息", "分红", "收益")
+    transfer_words = ("转账", "转给", "划转", "转入", "转出", "互转")
+    tx_type = "transfer" if any(word in original for word in transfer_words) else "income" if any(word in original for word in income_words) else "expense"
+
+    account_specs = [
+        ("支付宝", "wallet"), ("微信", "wallet"), ("信用卡", "credit"),
+        ("银行卡", "debit"), ("储蓄卡", "debit"), ("现金", "cash"),
+    ]
+    mentioned_tokens = sorted(
+        [(original.find(name), name) for name, _ in account_specs if name in original],
+        key=lambda item: item[0],
+    )
+    account_tokens = []
+    for _, token in mentioned_tokens:
+        canonical = "银行卡" if token == "储蓄卡" else token
+        if canonical not in [("银行卡" if item == "储蓄卡" else item) for item in account_tokens]:
+            account_tokens.append(token)
+
+    def get_or_create_account(token: str) -> sqlite3.Row:
+        canonical_name = "银行卡" if token == "储蓄卡" else token
+        found = db.execute(
+            "SELECT * FROM accounts WHERE household_id = ? AND name = ?",
+            (household_id, canonical_name),
+        ).fetchone()
+        if not found:
+            account_type = next(kind for name, kind in account_specs if name == token)
+            cur = db.execute(
+                "INSERT INTO accounts (household_id, name, type, balance, color) VALUES (?, ?, ?, 0, ?)",
+                (household_id, canonical_name, account_type, "#38bdf8"),
+            )
+            found = db.execute("SELECT * FROM accounts WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return found
+
+    account_token = account_tokens[0] if account_tokens else ""
+    account = get_or_create_account(account_token) if account_token else None
+    if not account:
+        account = db.execute("SELECT * FROM accounts WHERE household_id = ? ORDER BY id LIMIT 1", (household_id,)).fetchone()
+        if not account:
+            account_token = "现金"
+            account = get_or_create_account(account_token)
+
+    to_account = None
+    if tx_type == "transfer":
+        if len(account_tokens) > 1:
+            to_account = get_or_create_account(account_tokens[1])
+        else:
+            to_account = db.execute(
+                "SELECT * FROM accounts WHERE household_id = ? AND id != ? ORDER BY id LIMIT 1",
+                (household_id, account["id"]),
+            ).fetchone()
+            if not to_account:
+                fallback_token = "银行卡" if account["name"] != "银行卡" else "现金"
+                to_account = get_or_create_account(fallback_token)
+
+    category_groups = [
+        ("餐饮", ("早饭", "早餐", "午饭", "午餐", "晚饭", "晚餐", "吃饭", "外卖", "奶茶", "咖啡", "水果", "买菜", "包子", "面包", "食堂")),
+        ("交通", ("地铁", "公交", "通勤", "单车", "打车", "滴滴", "出租", "停车", "油费", "加油", "高铁", "机票", "车票")),
+        ("运动", ("打球", "篮球", "足球", "羽毛球", "游泳", "健身", "跑步", "瑜伽")),
+        ("住房", ("房租", "物业", "水费", "电费", "燃气", "宽带", "维修")),
+        ("购物", ("购物", "淘宝", "京东", "拼多多", "超市", "衣服", "鞋", "日用品", "家电", "数码")),
+        ("医疗", ("医院", "药", "挂号", "体检", "门诊", "牙", "医疗")),
+        ("教育", ("学费", "课程", "培训", "书", "考试", "文具", "教育")),
+        ("娱乐", ("电影", "游戏", "旅游", "会员", "演唱会", "KTV", "ktv")),
+        ("工资", income_words),
+        ("理财", ("理财", "利息", "分红", "基金", "股票", "收益")),
+    ]
+    category_name = "转账" if tx_type == "transfer" else "其他收入" if tx_type == "income" else "其他支出"
+    category_token = ""
+    existing_categories = [] if tx_type == "transfer" else db.execute(
+        "SELECT * FROM categories WHERE household_id = ? AND type = ? ORDER BY LENGTH(name) DESC",
+        (household_id, tx_type),
+    ).fetchall()
+    direct_category = next((item for item in existing_categories if item["name"] in original), None)
+    if direct_category:
+        category_name = direct_category["name"]
+        category_token = direct_category["name"]
+    else:
+        for name, keywords in category_groups:
+            token = next((keyword for keyword in keywords if keyword in original), "")
+            if token:
+                category_name = name
+                category_token = token
+                break
+    category = None if tx_type == "transfer" else db.execute(
+        "SELECT * FROM categories WHERE household_id = ? AND name = ? AND type = ?",
+        (household_id, category_name, tx_type),
+    ).fetchone()
+    if tx_type != "transfer" and not category:
+        color = "#22c55e" if tx_type == "income" else "#38bdf8"
+        cur = db.execute(
+            "INSERT INTO categories (household_id, name, type, color) VALUES (?, ?, ?, ?)",
+            (household_id, category_name, tx_type, color),
+        )
+        category = db.execute("SELECT * FROM categories WHERE id = ?", (cur.lastrowid,)).fetchone()
+
+    member_id = session.get("member_id")
+    member = db.execute("SELECT * FROM members WHERE id = ? AND household_id = ?", (member_id, household_id)).fetchone() if member_id else None
+    if not member:
+        member = db.execute("SELECT * FROM members WHERE household_id = ? ORDER BY id LIMIT 1", (household_id,)).fetchone()
+    if not member:
+        return jsonify({"error": "missing member"}), 400
+
+    note = original[:amount_match.start()] + original[amount_match.end():]
+    for token in account_tokens:
+        note = note.replace(token, "", 1)
+    note = re.sub(r"^[\s,，。；;、:：-]+|[\s,，。；;、:：-]+$", "", note)
+    note = note or category_name
+    occurred_on = data.get("occurred_on") or date.today().isoformat()
+    cur = db.execute(
+        """
+        INSERT INTO transactions
+        (household_id, type, amount, category_id, account_id, to_account_id, member_id, note, occurred_on, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (household_id, tx_type, amount, category["id"] if category else None, account["id"], to_account["id"] if to_account else None, member["id"], note, occurred_on, datetime.now().isoformat(timespec="seconds")),
+    )
+    apply_account_effect(db, tx_type, amount, account["id"], to_account["id"] if to_account else None)
+    db.commit()
+    return jsonify({
+        "id": cur.lastrowid,
+        "type": tx_type,
+        "amount": amount,
+        "account": account["name"],
+        "category": category["name"] if category else "转账",
+        "toAccount": to_account["name"] if to_account else None,
+        "note": note,
+        "occurred_on": occurred_on,
+    }), 201
 
 
 @app.route("/api/budgets", methods=["POST"])
@@ -1181,4 +1410,7 @@ def import_transactions():
 
 if __name__ == "__main__":
     init_db()
-    app.run(host="127.0.0.1", port=5050, debug=True)
+    host = os.environ.get("FLASK_HOST", "0.0.0.0")
+    port = int(os.environ.get("FLASK_PORT", "5050"))
+    debug = os.environ.get("FLASK_DEBUG", "1").lower() in {"1", "true", "yes", "on"}
+    app.run(host=host, port=port, debug=debug)

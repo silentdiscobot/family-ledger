@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>家庭记账手机版</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}?v=20260706-5">
   </head>
   <body>
     <main class="mobile-shell">
@@ -32,6 +32,22 @@
             <article><span>结余</span><strong id="mNet">¥0</strong></article>
             <article><span>净资产</span><strong id="mWorth">¥0</strong></article>
           </div>
+          <article class="panel mobile-calendar-panel">
+            <div class="mobile-calendar-head">
+              <h2>每日收支日历</h2>
+              <div class="mobile-calendar-legend" aria-label="金额颜色说明">
+                <span class="is-income">收入</span>
+                <span class="is-expense">支出</span>
+              </div>
+            </div>
+            <label class="mobile-month-picker">月份<input id="mMonthInput" type="month"></label>
+            <div class="mobile-calendar" aria-label="每日收支日历">
+              <div class="mobile-calendar-weekdays" aria-hidden="true">
+                <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+              </div>
+              <div id="mDailyCalendar" class="mobile-calendar-days"></div>
+            </div>
+          </article>
           <article class="panel">
             <h2>支出比例</h2>
             <div id="mPie" class="pie"><span>0%</span></div>
@@ -44,10 +60,6 @@
           <article class="panel">
             <h2>成员支出</h2>
             <div id="mMemberBars" class="bar-list"></div>
-          </article>
-          <article class="panel">
-            <h2>最近流水</h2>
-            <div id="mRecent" class="list"></div>
           </article>
         </div>
 
@@ -95,7 +107,7 @@
         <article class="panel">
           <h2>文字记账</h2>
           <form id="mTextEntryForm" class="stack-form">
-            <textarea name="text" rows="3" placeholder="例如：支付宝早饭4.5、地铁6、打球60"></textarea>
+            <textarea name="text" rows="3" placeholder="例如：支付宝早餐一个鸡蛋3.5元"></textarea>
             <button type="submit">识别并记录</button>
           </form>
         </article>
@@ -306,7 +318,46 @@
       <button data-module-target="entry" type="button">记一笔</button>
       <button data-module-target="settings" type="button">设置</button>
     </nav>
+    <dialog id="mDayRecordsDialog" class="mobile-records-dialog">
+      <div class="mobile-dialog-head">
+        <h2 id="mDayRecordsTitle">当日流水</h2>
+        <div class="mobile-dialog-actions">
+          <button id="mAddDayTransaction" class="mobile-add-record" type="button">新增记录</button>
+          <button data-close-mobile-day-dialog type="button" aria-label="关闭">×</button>
+        </div>
+      </div>
+      <div id="mDayRecordsList" class="mobile-day-records"></div>
+    </dialog>
+    <dialog id="mEditTransactionDialog" class="mobile-records-dialog">
+      <div class="mobile-dialog-head">
+        <h2 id="mTransactionFormTitle">修改流水</h2>
+        <button data-close-mobile-edit-dialog type="button" aria-label="关闭修改">×</button>
+      </div>
+      <section id="mDayTextEntrySection" class="mobile-dialog-section hidden">
+        <h3>文字记账</h3>
+        <form id="mDayTextEntryForm" class="stack-form">
+          <textarea name="text" rows="2" placeholder="例如：支付宝早餐一个鸡蛋3.5元" required></textarea>
+          <button type="submit">识别并记录</button>
+        </form>
+      </section>
+      <section class="mobile-dialog-section">
+        <h3 id="mManualEntryTitle">修改详情</h3>
+        <form id="mEditTransactionForm" class="stack-form">
+        <input name="id" type="hidden">
+        <select name="type"><option value="expense">支出</option><option value="income">收入</option><option value="transfer">转账</option></select>
+        <input name="amount" type="number" min="0.01" step="0.01" placeholder="金额" required>
+        <select name="category_id"></select>
+        <select name="account_id"></select>
+        <select class="m-edit-to-account hidden" name="to_account_id"></select>
+        <select name="member_id"></select>
+        <input name="occurred_on" type="date" required>
+        <input name="note" placeholder="备注">
+        <button type="submit">保存修改</button>
+        <button id="mDeleteEditingTransaction" class="mobile-delete-btn" type="button">删除流水</button>
+        </form>
+      </section>
+    </dialog>
     <div id="mobileToast" class="mobile-toast"></div>
-    <script src="{{ url_for('static', filename='mobile.js') }}"></script>
+    <script src="{{ url_for('static', filename='mobile.js') }}?v=20260706-5"></script>
   </body>
 </html>
