@@ -1,10 +1,12 @@
 <!doctype html>
-<html lang="zh-CN" data-page="{{ page }}">
+<html lang="zh-CN" data-page="{{ page }}"{% if page in ('entry', 'import-export') %} class="flow-page"{% endif %}>
   <head>
     <meta charset="utf-8">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>家庭记账</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=20260706-5">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=20261217">
+    <link rel="stylesheet" href="/static/flows.css?v=20261217c">
   </head>
   <body>
     <div class="app-shell">
@@ -32,6 +34,7 @@
           <span>用户名称</span>
           <strong>{{ username or "家庭用户" }}</strong>
           <form class="logout-form" method="post" action="/logout">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
             <button type="submit">退出登录</button>
           </form>
         </div>
@@ -130,38 +133,7 @@
         </section>
 
         <section class="page" data-view="entry">
-          <article class="panel glass narrow">
-            <div class="panel-head">
-              <div>
-                <p class="eyebrow">Quick Entry</p>
-                <h2>10 秒记一笔</h2>
-              </div>
-            </div>
-            <form id="textEntryForm" class="text-entry-form">
-              <label>文字记账<textarea name="text" rows="2" placeholder="例如：支付宝早餐一个鸡蛋3.5元"></textarea></label>
-              <button class="primary-btn" type="submit">识别并记录</button>
-              <p id="textEntryHint" class="muted">会自动识别并补建账户、分类，同时提取备注与金额。</p>
-            </form>
-            <form id="transactionForm" class="entry-form">
-              <div class="segmented">
-                <label><input type="radio" name="type" value="expense" checked><span>支出</span></label>
-                <label><input type="radio" name="type" value="income"><span>收入</span></label>
-                <label><input type="radio" name="type" value="transfer"><span>转账</span></label>
-              </div>
-              <label>金额<input name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" required></label>
-              <div class="form-row">
-                <label>分类<select name="category_id" id="categorySelect"></select></label>
-                <label>账户<select name="account_id" id="accountSelect"></select></label>
-              </div>
-              <div class="form-row">
-                <label>成员<select name="member_id" id="memberSelect"></select></label>
-                <label>日期<input name="occurred_on" id="dateInput" type="date" required></label>
-              </div>
-              <label id="toAccountWrap" class="hidden">转入账户<select name="to_account_id" id="toAccountSelect"></select></label>
-              <label>备注<input name="note" placeholder="例如：晚餐、水电费、工资"></label>
-              <button class="primary-btn" type="submit">保存记录</button>
-            </form>
-          </article>
+          {% with mobile=false %}{% include "_entry.html" %}{% endwith %}
         </section>
 
         <section class="page" data-view="records">
@@ -346,7 +318,7 @@
                 <label>关联成员<select name="member_id" id="accountMemberSelect"></select></label>
                 <label>用户名称<input name="display_name" placeholder="中文姓名" autocomplete="off" pattern="[\u4e00-\u9fff]{2,12}" required></label>
                 <label>登录用户名<input name="username" placeholder="英文字母，例如 yuan" autocomplete="off" pattern="[A-Za-z]{3,24}" required></label>
-                <label>登录密码<input name="password" type="password" placeholder="至少 6 位密码" autocomplete="new-password" required></label>
+                <label>登录密码<input name="password" type="password" placeholder="至少 12 位密码" minlength="12" maxlength="128" autocomplete="new-password" required></label>
                 <label>账号权限<select name="role">
                     <option value="editor">可记账成员</option>
                     <option value="viewer">只读成员</option>
@@ -435,29 +407,7 @@
         </section>
 
         <section class="page" data-view="import-export">
-          <div class="content-grid">
-            <article class="panel glass">
-              <div class="panel-head">
-                <div>
-                  <p class="eyebrow">Export</p>
-                  <h2>导出流水 CSV</h2>
-                </div>
-              </div>
-              <a class="download-btn" href="/api/export/transactions.csv">下载流水 CSV</a>
-            </article>
-            <article class="panel glass">
-              <div class="panel-head">
-                <div>
-                  <p class="eyebrow">Import</p>
-                  <h2>导入 CSV 文本</h2>
-                </div>
-              </div>
-              <form id="importForm" class="entry-form">
-                <textarea name="csv" rows="10" placeholder="date,type,amount,category,account,member,note"></textarea>
-                <button class="primary-btn" type="submit">导入流水</button>
-              </form>
-            </article>
-          </div>
+          {% with mobile=false %}{% include "_exchange.html" %}{% endwith %}
         </section>
       </main>
     </div>
@@ -506,6 +456,7 @@
       </section>
     </dialog>
     <div id="toast" class="toast"></div>
-    <script src="{{ url_for('static', filename='app.js') }}?v=20260706-5"></script>
+    <script src="/static/ledger.js?v=20261217c"></script>
+    <script src="{{ url_for('static', filename='app.js') }}?v=20261217b"></script>
   </body>
 </html>

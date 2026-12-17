@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-import csv
-import io
+import hmac
+import secrets
+import time
+from decimal import Decimal, InvalidOperation
 import os
 import random
 import re
@@ -12,21 +14,111 @@ from pathlib import Path
 from flask import Flask, Response, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from ledger_files import MIME, csv_rows, decode_csv, excel_rows, export_csv, export_excel, read_records
+from ledger_reports import export_pdf, export_word
+
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "family_ledger.db"
 
 app = Flask(__name__)
-app.secret_key = "family-ledger-local-dev-secret"
+app.config.update(
+    SECRET_KEY=os.environ.get("LEDGER_SECRET_KEY") or secrets.token_hex(32),
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("LEDGER_HTTPS") == "1",
+    MAX_CONTENT_LENGTH=16 * 1024 * 1024,
+)
 IDLE_TIMEOUT_SECONDS = 30 * 60
 CHINESE_NAME_RE = re.compile(r"^[\u4e00-\u9fff]{2,12}$")
 ENGLISH_USERNAME_RE = re.compile(r"^[A-Za-z]{3,24}$")
 
 
+class InvalidInput(ValueError):
+    pass
+
+
+@app.errorhandler(InvalidInput)
+def invalid_input(error):
+    return jsonify(error=str(error)), 400
+
+
+@app.errorhandler(sqlite3.IntegrityError)
+def integrity_error(error):
+    return jsonify(error="记录重复或关联数据不存在，请刷新后重试"), 409
+
+
+@app.errorhandler(413)
+def too_large(error):
+    return jsonify(error="文件超过 16 MB，请拆分导入"), 413
+
+
+def text_value(value, label="内容", *, optional=False, limit=200):
+    if not isinstance(value, str) or len(value) > limit or (not optional and not value.strip()):
+        raise InvalidInput(f"{label}不能为空且不能超过 {limit} 字符")
+    return value.strip()
+
+
+def integer(value, label="编号"):
+    if not re.fullmatch(r"[1-9][0-9]{0,17}", str(value)):
+        raise InvalidInput(f"{label}无效")
+    return int(value)
+
+
+def money(value, *, signed=False):
+    if not re.fullmatch(r"-?(?:[0-9]{1,12}(?:\.[0-9]{0,2})?|\.[0-9]{1,2})", str(value).strip()):
+        raise InvalidInput("金额最多保留两位小数")
+    try:
+        number = Decimal(str(value))
+        if (not number.is_finite() or abs(number) > 10**11
+                or (not signed and number <= 0) or number != number.quantize(Decimal("0.01"))):
+            raise InvalidInput("金额无效，请检查正负号和小数位数")
+    except InvalidOperation:
+        raise InvalidInput("金额格式错误") from None
+    return float(number)
+
+
+def day_value(value):
+    try:
+        if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+            raise ValueError
+    except ValueError:
+        raise InvalidInput("日期无效，请使用 YYYY-MM-DD") from None
+    return value
+
+
+def month_value(value):
+    if value is None or value == "":
+        return date.today().strftime("%Y-%m")
+    day_value(f"{value}-01")
+    if value == "9999-12":
+        raise InvalidInput("月份超出支持范围")
+    return value
+
+
+def color_value(data):
+    color = data.get("color", "#38bdf8")
+    if not isinstance(color, str) or not re.fullmatch("#[0-9a-fA-F]{6}", color):
+        raise InvalidInput("颜色无效")
+    return color
+
+
+def payload():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        raise InvalidInput("请求需要 JSON 对象")
+    return data
+
+
+def connect_db():
+    db = sqlite3.connect(DB_PATH, timeout=10)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    return db
+
+
 def get_db() -> sqlite3.Connection:
     if "db" not in g:
-        g.db = sqlite3.connect(DB_PATH)
-        g.db.row_factory = sqlite3.Row
+        g.db = connect_db()
     return g.db
 
 
@@ -42,6 +134,13 @@ def add_no_store_headers(response: Response) -> Response:
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    )
     return response
 
 
@@ -61,8 +160,7 @@ def month_range(month: str) -> tuple[str, str]:
 
 
 def init_db() -> None:
-    db = sqlite3.connect(DB_PATH)
-    db.row_factory = sqlite3.Row
+    db = connect_db()
     db.executescript(
         """
         CREATE TABLE IF NOT EXISTS accounts (
@@ -163,18 +261,53 @@ def init_db() -> None:
         );
         """
     )
+    db.execute("BEGIN IMMEDIATE")
     ensure_household_columns(db)
+    ensure_column(db, "users", "enabled", "INTEGER NOT NULL DEFAULT 1")
+    ensure_column(db, "users", "auth_version", "INTEGER NOT NULL DEFAULT 0")
+    if "change_password" not in {r["name"] for r in db.execute("PRAGMA table_info(users)")}:
+        ensure_column(db, "users", "change_password", "INTEGER NOT NULL DEFAULT 0")
+        db.execute("UPDATE users SET change_password=1 WHERE role='super_admin' OR username='admin'")
+    ensure_column(db, "transactions", "version", "INTEGER NOT NULL DEFAULT 1")
+    ensure_column(db, "transactions", "recurring_id", "INTEGER REFERENCES recurring_transactions(id)")
+    ensure_column(db, "transactions", "recurring_month", "TEXT")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_recurring_month
+                  ON transactions(household_id,recurring_id,recurring_month) WHERE recurring_id IS NOT NULL""")
+    db.execute("CREATE INDEX IF NOT EXISTS ledger_dates ON transactions(household_id,occurred_on,id)")
+    db.execute("CREATE TABLE IF NOT EXISTS login_failures (source TEXT, at INTEGER)")
+    db.execute("CREATE INDEX IF NOT EXISTS login_times ON login_failures(at)")
     ensure_default_household(db)
 
     if db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0:
         seed(db)
-    else:
-        seed_new_modules(db)
     ensure_common_categories(db)
     ensure_default_household(db)
     seed_default_user(db)
+    install_scope_checks(db)
     db.commit()
     db.close()
+
+
+def install_scope_checks(db):
+    # Preserve existing tables and IDs. A simple FK alone cannot enforce household ownership.
+    references = {
+        "account_id": "accounts", "to_account_id": "accounts",
+        "member_id": "members", "category_id": "categories",
+    }
+    for table, links in {
+        "transactions": {**references, "recurring_id": "recurring_transactions"},
+        "recurring_transactions": references,
+        "budgets": {"category_id": "categories"},
+        "users": {"member_id": "members"},
+    }.items():
+        invalid = ["NOT EXISTS (SELECT 1 FROM households WHERE id=NEW.household_id)"]
+        for column, parent in links.items():
+            invalid.append(f"""(NEW.{column} IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM {parent} WHERE id=NEW.{column} AND household_id=NEW.household_id))""")
+        for action in ("INSERT", "UPDATE"):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS scope_{table}_{action}
+                BEFORE {action} ON {table} WHEN {" OR ".join(invalid)}
+                BEGIN SELECT RAISE(ABORT, 'invalid household reference'); END""")
 
 
 def ensure_column(db: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -291,35 +424,22 @@ def seed(db: sqlite3.Connection) -> None:
     )
 
 
-def seed_new_modules(db: sqlite3.Connection) -> None:
-    if db.execute("SELECT COUNT(*) FROM recurring_transactions").fetchone()[0] == 0:
-        db.executemany(
-            """
-            INSERT INTO recurring_transactions
-            (name, type, amount, category_id, account_id, member_id, day_of_month, note)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                ("房租", "expense", 3200, 3, 1, 1, 3, "每月固定房租"),
-                ("宽带会员", "expense", 99, 7, 3, 1, 15, "家庭订阅"),
-            ],
-        )
-    if db.execute("SELECT COUNT(*) FROM assets").fetchone()[0] == 0:
-        db.executemany(
-            "INSERT INTO assets (name, type, amount, note) VALUES (?, ?, ?, ?)",
-            [("应急备用金", "asset", 30000, "活期和货币基金"), ("信用卡待还", "liability", 3260, "下月还款")],
-        )
-
-
 def seed_default_user(db: sqlite3.Connection) -> None:
     if db.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+        password = os.environ.get("LEDGER_ADMIN_PASSWORD")
+        if not password:
+            password = secrets.token_urlsafe(18)
+            if not app.testing:
+                print("首次启动，请妥善保管管理员 admin 的随机密码", password, flush=True)
+        if len(password) < 12:
+            raise ValueError("LEDGER_ADMIN_PASSWORD 至少需要 12 个字符")
         member = db.execute("SELECT id FROM members ORDER BY id LIMIT 1").fetchone()
         household = db.execute("SELECT id FROM households ORDER BY id LIMIT 1").fetchone()
         db.execute(
             "INSERT INTO users (username, password_hash, display_name, member_id, household_id, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 "admin",
-                generate_password_hash("admin123"),
+                generate_password_hash(password),
                 "家庭管理员",
                 member["id"] if member else None,
                 household["id"] if household else 1,
@@ -327,8 +447,6 @@ def seed_default_user(db: sqlite3.Connection) -> None:
                 datetime.now().isoformat(timespec="seconds"),
             ),
         )
-    else:
-        db.execute("UPDATE users SET role = 'super_admin' WHERE username = 'admin'")
     if db.execute("SELECT COUNT(*) FROM users WHERE member_id IS NOT NULL").fetchone()[0] == 0:
         member = db.execute("SELECT id FROM members ORDER BY id LIMIT 1").fetchone()
         if member:
@@ -375,7 +493,7 @@ def ensure_user_member_column(db: sqlite3.Connection) -> None:
 
 
 def current_household_id() -> int:
-    return int(session.get("household_id") or 1)
+    return int(session["household_id"])
 
 
 def current_role() -> str:
@@ -412,7 +530,9 @@ def set_login_session(user: dict) -> None:
     session["username"] = user["username"]
     session["display_name"] = user["display_name"]
     session["member_id"] = user["member_id"]
-    session["household_id"] = user["household_id"] or 1
+    session["household_id"] = user["household_id"]
+    session["auth_version"] = user["auth_version"]
+    session["csrf"] = secrets.token_urlsafe(32)
     session["role"] = user["role"]
     session["last_active_at"] = datetime.now().isoformat(timespec="seconds")
 
@@ -420,16 +540,19 @@ def set_login_session(user: dict) -> None:
 def session_expired() -> bool:
     last_active_at = session.get("last_active_at")
     if not last_active_at:
-        return False
+        return True
     try:
         last_active = datetime.fromisoformat(last_active_at)
-    except ValueError:
+    except (ValueError, TypeError):
         return True
     return datetime.now() - last_active > timedelta(seconds=IDLE_TIMEOUT_SECONDS)
 
 
 def session_timeout_response() -> Response:
-    session.clear()
+    # Anonymous requests can arrive while the browser is loading a login form.
+    # Only discard an authenticated session that has expired or been revoked.
+    if session.get("user_id"):
+        session.clear()
     if request.path.startswith("/api/"):
         return jsonify({"error": "session expired"}), 401
     target = "adminlogin" if request.path.startswith("/admin") else "login"
@@ -437,7 +560,7 @@ def session_timeout_response() -> Response:
 
 
 def is_open_endpoint() -> bool:
-    return request.endpoint in {"login", "adminlogin", "api_login", "captcha", "static"}
+    return request.endpoint in {"login", "adminlogin", "api_login", "captcha", "favicon", "static"}
 
 
 def is_mobile_request() -> bool:
@@ -448,57 +571,118 @@ def is_mobile_request() -> bool:
     return any(mark in user_agent for mark in mobile_marks)
 
 
+@app.context_processor
+def csrf_context():
+    return {"csrf_token": session.setdefault("csrf", secrets.token_urlsafe(32))}
+
+
+def check_csrf():
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return None
+    if request.endpoint == "api_login":
+        # Strict JSON login, no cross-origin browser access.
+        if request.headers.get("Origin", request.host_url.rstrip("/")) != request.host_url.rstrip("/"):
+            return forbidden()
+        return None
+    token = request.headers.get("X-CSRF-Token") if request.path.startswith("/api/") else request.form.get("_csrf")
+    if not token or not secrets.compare_digest(token.encode(), session.get("csrf", "").encode()):
+        if request.endpoint in {"login", "adminlogin"}:
+            return redirect(url_for(request.endpoint, expired=1, next=request.args.get("next")), code=303)
+        return forbidden("页面已失效，请刷新后重试")
+    return None
+
+
 @app.before_request
-def require_login() -> Response | None:
+def require_login():
     if is_open_endpoint():
-        return None
-    if session.get("user_id"):
-        if session_expired():
-            return session_timeout_response()
-        if "member_id" not in session or "household_id" not in session or "role" not in session:
-            user = one("SELECT id, username, display_name, member_id, household_id, role FROM users WHERE id = ?", (session["user_id"],))
-            if user:
-                session["username"] = user["username"]
-                session["display_name"] = user["display_name"]
-                session["member_id"] = user["member_id"]
-                session["household_id"] = user["household_id"] or 1
-                session["role"] = user["role"]
-        session["last_active_at"] = datetime.now().isoformat(timespec="seconds")
-        return None
-    if request.path.startswith("/api/"):
-        return jsonify({"error": "unauthorized"}), 401
-    target = "adminlogin" if request.path.startswith("/admin") else "login"
-    return redirect(url_for(target, next=request.full_path if request.query_string else request.path))
+        return check_csrf()
+    if not session.get("user_id") or session_expired():
+        return session_timeout_response()
+    preview = request.endpoint == "import_transactions" and request.args.get("preview") == "1"
+    if request.method in {"POST", "PATCH", "DELETE"} and request.endpoint != "update_transaction" and not preview:
+        get_db().execute("BEGIN IMMEDIATE")
+    user = one("""SELECT u.id,u.username,u.display_name,u.member_id,u.household_id,u.role,u.auth_version
+                  FROM users u JOIN households h ON h.id=u.household_id
+                  JOIN members m ON m.id=u.member_id AND m.household_id=u.household_id
+                  WHERE u.id=? AND u.enabled=1 AND u.change_password=0""", (session["user_id"],))
+    if not user or user["auth_version"] != session.get("auth_version", 0):
+        return session_timeout_response()
+    for key in ("username", "display_name", "member_id", "household_id", "role"):
+        session[key] = user[key]
+    session["last_active_at"] = datetime.now().isoformat(timespec="seconds")
+    return check_csrf()
 
 
 def make_captcha_code() -> str:
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    return "".join(random.choice(alphabet) for _ in range(4))
+    return "".join(secrets.choice(alphabet) for _ in range(4))
 
 
-def apply_account_effect(db: sqlite3.Connection, tx_type: str, amount: float, account_id: int, to_account_id: int | None = None) -> None:
-    household_id = current_household_id()
-    if tx_type == "income":
-        db.execute("UPDATE accounts SET balance = balance + ? WHERE id = ? AND household_id = ?", (amount, account_id, household_id))
-    elif tx_type == "expense":
-        db.execute("UPDATE accounts SET balance = balance - ? WHERE id = ? AND household_id = ?", (amount, account_id, household_id))
-    elif tx_type == "transfer" and to_account_id:
-        db.execute("UPDATE accounts SET balance = balance - ? WHERE id = ? AND household_id = ?", (amount, account_id, household_id))
-        db.execute("UPDATE accounts SET balance = balance + ? WHERE id = ? AND household_id = ?", (amount, to_account_id, household_id))
+def apply_account_effect(db, tx_type, amount, account_id, to_account_id=None):
+    # Keep the existing SQLite schema readable, but do arithmetic in whole cents.
+    cents = round(amount * 100)
+
+    def change(account, delta):
+        result = db.execute("""UPDATE accounts
+            SET balance = (CAST(ROUND(balance*100) AS INTEGER) + ?) / 100.0
+            WHERE id=? AND household_id=?""", (delta, account, current_household_id()))
+        if result.rowcount != 1:
+            raise InvalidInput("找不到对应账户")
+
+    change(account_id, cents if tx_type == "income" else -cents)
+    if tx_type == "transfer":
+        change(to_account_id, cents)
 
 
-def reverse_account_effect(db: sqlite3.Connection, tx_type: str, amount: float, account_id: int, to_account_id: int | None = None) -> None:
-    household_id = current_household_id()
-    if tx_type == "income":
-        db.execute("UPDATE accounts SET balance = balance - ? WHERE id = ? AND household_id = ?", (amount, account_id, household_id))
-    elif tx_type == "expense":
-        db.execute("UPDATE accounts SET balance = balance + ? WHERE id = ? AND household_id = ?", (amount, account_id, household_id))
-    elif tx_type == "transfer" and to_account_id:
-        db.execute("UPDATE accounts SET balance = balance + ? WHERE id = ? AND household_id = ?", (amount, account_id, household_id))
-        db.execute("UPDATE accounts SET balance = balance - ? WHERE id = ? AND household_id = ?", (amount, to_account_id, household_id))
+def reverse_account_effect(db, tx_type, amount, account_id, to_account_id=None):
+    apply_account_effect(db, tx_type, -amount, account_id, to_account_id)
 
 
-def transaction_select(where: str = "", params: tuple = (), limit: int = 200) -> list[dict]:
+def owned_id(table, value, label, category_type=None):
+    key = integer(value, label)
+    row = one(f"SELECT * FROM {table} WHERE id=? AND household_id=?", (key, current_household_id()))
+    if not row or (category_type and row["type"] != category_type):
+        raise InvalidInput(f"{label}不存在或类型不匹配")
+    return key
+
+
+def transaction_values(data):
+    kind = data.get("type", "expense")
+    if kind not in ("expense", "income", "transfer"):
+        raise InvalidInput("交易类型无效")
+    source = owned_id("accounts", data.get("account_id"), "账户")
+    member = owned_id("members", data.get("member_id"), "成员")
+    target = category = None
+    if kind == "transfer":
+        target = owned_id("accounts", data.get("to_account_id"), "转入账户")
+        if source == target:
+            raise InvalidInput("转出和转入账户不能相同")
+    elif data.get("category_id") not in ("", None):
+        category = owned_id("categories", data["category_id"], "分类", kind)
+    return dict(household_id=current_household_id(), type=kind, amount=money(data.get("amount")),
+                category_id=category, account_id=source, to_account_id=target, member_id=member,
+                note=text_value(data.get("note") or "", "备注", optional=True, limit=4000),
+                occurred_on=day_value(data.get("occurred_on", date.today().isoformat())))
+
+
+def insert_transaction(data, recurring_id=None, recurring_month=None):
+    return write_transaction(transaction_values(data), recurring_id, recurring_month)
+
+
+def write_transaction(tx, recurring_id=None, recurring_month=None):
+    db = get_db()
+    cur = db.execute("""INSERT INTO transactions
+        (household_id,type,amount,category_id,account_id,to_account_id,member_id,note,occurred_on,
+         created_at,recurring_id,recurring_month)
+        VALUES (:household_id,:type,:amount,:category_id,:account_id,:to_account_id,:member_id,:note,
+                :occurred_on,:created_at,:recurring_id,:recurring_month)""",
+        dict(tx, created_at=datetime.now().isoformat(timespec="seconds"),
+             recurring_id=recurring_id, recurring_month=recurring_month))
+    apply_account_effect(db, tx["type"], tx["amount"], tx["account_id"], tx["to_account_id"])
+    return cur.lastrowid
+
+
+def transaction_select(where: str = "", params: tuple = (), limit: int = -1) -> list[dict]:
     sql = f"""
         SELECT t.*, c.name AS category_name, c.color AS category_color,
                a.name AS account_name, ta.name AS to_account_name, m.name AS member_name
@@ -515,58 +699,95 @@ def transaction_select(where: str = "", params: tuple = (), limit: int = 200) ->
     return rows(sql, (current_household_id(),) + params + (limit,))
 
 
+def captcha_digest(code):
+    return hmac.digest(app.secret_key.encode(), code.encode(), "sha256").hex()
+
+
+def authenticate(username, password):
+    now = int(time.time())
+    source = request.remote_addr or "local"
+    db = get_db()
+    db.execute("DELETE FROM login_failures WHERE at < ?", (now - 300,))
+    failures = one("SELECT COUNT(*) AS n FROM login_failures WHERE source=?", (source,))
+    if failures["n"] >= 12:
+        db.commit()
+        return None, 429
+    user = one("SELECT * FROM users WHERE username=? AND enabled=1", (username,))
+    if not user or not check_password_hash(user["password_hash"], password):
+        db.execute("INSERT INTO login_failures VALUES (?,?)", (source, now))
+        db.commit()
+        return None, 401
+    db.commit()
+    return user, 200
+
+
+def login_form(admin_page):
+    error = ""
+    change = False
+    if request.method == "GET" and request.args.get("expired") == "1":
+        error = "登录页已更新，请重新输入账号、密码和验证码。"
+    if request.method == "POST":
+        code = request.form.get("captcha", "").strip().upper()
+        expected = session.pop("captcha_digest", "")
+        if time.time() > session.pop("captcha_expiry", 0) or not hmac.compare_digest(captcha_digest(code), expected):
+            error = "验证码不正确或已过期，请重新输入。"
+        else:
+            password = request.form.get("password", "")
+            user, status = authenticate(request.form.get("username", "").strip(), password)
+            if status == 429:
+                error = "登录尝试过多，请五分钟后再试。"
+            elif not user:
+                error = "用户名或密码不正确，或账号已停用。"
+            elif (user["role"] == "super_admin") != admin_page:
+                return redirect(url_for("login" if admin_page else "adminlogin"))
+            else:
+                if user["change_password"]:
+                    replacement = request.form.get("new_password", "")
+                    if request.remote_addr not in ("127.0.0.1", "::1"):
+                        return forbidden("升级后请先从服务器本机登录并修改管理员密码")
+                    if (not 12 <= len(replacement.strip()) <= 128 or len(replacement) > 128
+                            or replacement == password or replacement != request.form.get("confirm_password")):
+                        change = True
+                        error = "升级后请再次输入原密码，并设置不同的 12 至 128 位新密码。两次新密码须一致。"
+                    else:
+                        db = get_db()
+                        updated = db.execute("""UPDATE users SET password_hash=?, change_password=0,
+                                                auth_version=auth_version+1 WHERE id=? AND auth_version=?""",
+                                             (generate_password_hash(replacement), user["id"], user["auth_version"]))
+                        db.commit()
+                        if not updated.rowcount:
+                            return redirect(url_for("adminlogin"))
+                        user["auth_version"] += 1
+                if not error:
+                    set_login_session(user)
+                    target = request.args.get("next", "")
+                    if not admin_page and target in {"/", "/dashboard", "/entry", "/records", "/budget", "/accounts",
+                                                     "/categories", "/members", "/recurring", "/assets", "/import-export", "/mobile"}:
+                        return redirect(target)
+                    return redirect(url_for("admin" if admin_page else "index"))
+    return render_template("admin_login.html" if admin_page else "login.html", error=error, change=change)
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
-    error = ""
-    if request.method == "POST":
-        username = request.form.get("username", "").strip()
-        password = request.form.get("password", "")
-        captcha = request.form.get("captcha", "").strip().upper()
-        expected = session.get("captcha_code", "")
-        user = one("SELECT * FROM users WHERE username = ?", (username,))
-        if not expected or captcha != expected:
-            error = "验证码不正确，请重新输入。"
-        elif not user or not check_password_hash(user["password_hash"], password):
-            error = "用户名或密码不正确。"
-        elif user["role"] == "super_admin":
-            return redirect(url_for("adminlogin"))
-        else:
-            set_login_session(user)
-            return redirect(request.args.get("next") or url_for("index"))
-        session["captcha_code"] = make_captcha_code()
-    elif "captcha_code" not in session:
-        session["captcha_code"] = make_captcha_code()
-    return render_template("login.html", error=error)
+    return login_form(False)
 
 
 @app.route("/adminlogin", methods=["GET", "POST"])
 def adminlogin():
-    error = ""
-    if request.method == "POST":
-        username = request.form.get("username", "").strip()
-        password = request.form.get("password", "")
-        captcha = request.form.get("captcha", "").strip().upper()
-        expected = session.get("captcha_code", "")
-        user = one("SELECT * FROM users WHERE username = ?", (username,))
-        if not expected or captcha != expected:
-            error = "验证码不正确，请重新输入。"
-        elif not user or not check_password_hash(user["password_hash"], password):
-            error = "用户名或密码不正确。"
-        elif user["role"] != "super_admin":
-            error = "该入口仅支持超级管理员登录。"
-        else:
-            set_login_session(user)
-            return redirect(request.args.get("next") or url_for("admin"))
-        session["captcha_code"] = make_captcha_code()
-    elif "captcha_code" not in session:
-        session["captcha_code"] = make_captcha_code()
-    return render_template("admin_login.html", error=error)
+    return login_form(True)
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return Response(status=204)
 
 
 @app.route("/captcha.svg")
 def captcha():
     code = make_captcha_code()
-    session["captcha_code"] = code
+    session["captcha_digest"] = captcha_digest(code)
+    session["captcha_expiry"] = time.time() + 180
     noise = "".join(
         f'<circle cx="{random.randint(8, 132)}" cy="{random.randint(8, 42)}" r="{random.randint(1, 2)}" fill="rgba(29,127,184,.28)"/>'
         for _ in range(18)
@@ -588,16 +809,23 @@ def captcha():
 
 @app.route("/api/login", methods=["POST"])
 def api_login():
-    data = request.get_json(force=True)
-    username = (data.get("username") or "").strip()
-    password = data.get("password") or ""
-    user = one("SELECT * FROM users WHERE username = ?", (username,))
-    if not user or not check_password_hash(user["password_hash"], password):
-        return jsonify({"error": "invalid credentials"}), 401
+    data = payload()
+    username = text_value(data.get("username"), "用户名")
+    password = data.get("password")
+    if not isinstance(password, str) or not password:
+        raise InvalidInput("请输入密码")
+    user, status = authenticate(username, password)
+    if status == 429:
+        return jsonify(error="请五分钟后再试"), 429
+    if not user:
+        return jsonify(error="invalid credentials"), 401
+    if user["role"] == "super_admin" or user["change_password"]:
+        return forbidden("超级管理员请使用网页管理后台")
     set_login_session(user)
     return jsonify(
         {
             "id": user["id"],
+            "csrf": session["csrf"],
             "username": user["username"],
             "display_name": user["display_name"],
             "role": user["role"],
@@ -657,7 +885,7 @@ def admin():
 
 @app.route("/api/bootstrap")
 def bootstrap():
-    month = request.args.get("month") or date.today().strftime("%Y-%m")
+    month = month_value(request.args.get("month"))
     household_id = current_household_id()
     household = one("SELECT * FROM households WHERE id = ?", (household_id,))
     return jsonify(
@@ -676,18 +904,18 @@ def bootstrap():
             },
             "users": rows(
                 """
-                SELECT u.id, u.username, u.display_name, u.member_id, u.role, m.name AS member_name, m.role AS member_role
+                SELECT u.id, u.username, u.display_name, u.member_id, u.role, u.enabled, m.name AS member_name, m.role AS member_role
                 FROM users u
-                LEFT JOIN members m ON m.id = u.member_id
+                LEFT JOIN members m ON m.id = u.member_id AND m.household_id = u.household_id
                 WHERE u.household_id = ?
                 ORDER BY u.id
                 """
                 ,
                 (household_id,),
-            ),
+            ) if is_household_admin() else [],
             "householdAdmins": rows(
                 """
-                SELECT u.id, u.username, u.display_name, u.role, u.household_id, h.name AS household_name
+                SELECT u.id, u.username, u.display_name, u.role, u.enabled, u.household_id, h.name AS household_name
                 FROM users u
                 JOIN households h ON h.id = u.household_id
                 WHERE u.role = 'household_admin'
@@ -699,9 +927,9 @@ def bootstrap():
                 """
                 SELECT r.*, c.name AS category_name, a.name AS account_name, m.name AS member_name
                 FROM recurring_transactions r
-                LEFT JOIN categories c ON c.id = r.category_id
-                JOIN accounts a ON a.id = r.account_id
-                JOIN members m ON m.id = r.member_id
+                LEFT JOIN categories c ON c.id = r.category_id AND c.household_id=r.household_id
+                JOIN accounts a ON a.id = r.account_id AND a.household_id=r.household_id
+                JOIN members m ON m.id = r.member_id AND m.household_id=r.household_id
                 WHERE r.household_id = ?
                 ORDER BY r.day_of_month, r.id
                 """,
@@ -726,7 +954,7 @@ def admin_bootstrap():
             },
             "householdAdmins": rows(
                 """
-                SELECT u.id, u.username, u.display_name, u.role, u.household_id, h.name AS household_name, h.created_at
+                SELECT u.id, u.username, u.display_name, u.role, u.enabled, u.household_id, h.name AS household_name, h.created_at
                 FROM users u
                 JOIN households h ON h.id = u.household_id
                 WHERE u.role = 'household_admin'
@@ -739,14 +967,14 @@ def admin_bootstrap():
 
 @app.route("/api/summary")
 def summary():
-    month = request.args.get("month") or date.today().strftime("%Y-%m")
+    month = month_value(request.args.get("month"))
     household_id = current_household_id()
     start, end = month_range(month)
     category_totals = rows(
         """
-        SELECT t.type, COALESCE(c.name, '转账') AS category, COALESCE(c.color, '#93c5fd') AS color, SUM(t.amount) AS total
+        SELECT t.type, COALESCE(c.name, CASE WHEN t.type='transfer' THEN '转账' ELSE '未分类' END) AS category, COALESCE(c.color, '#93c5fd') AS color, SUM(CAST(ROUND(t.amount*100) AS INTEGER))/100.0 AS total
         FROM transactions t
-        LEFT JOIN categories c ON c.id = t.category_id
+        LEFT JOIN categories c ON c.id = t.category_id AND c.household_id=t.household_id
         WHERE t.household_id = ? AND t.occurred_on >= ? AND t.occurred_on < ?
         GROUP BY t.type, c.name, c.color
         ORDER BY total DESC
@@ -755,7 +983,7 @@ def summary():
     )
     member_totals = rows(
         """
-        SELECT m.name, SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END) AS expense
+        SELECT m.name, SUM(CASE WHEN t.type = 'expense' THEN CAST(ROUND(t.amount*100) AS INTEGER) ELSE 0 END)/100.0 AS expense
         FROM members m
         LEFT JOIN transactions t ON t.member_id = m.id AND t.household_id = ? AND t.occurred_on >= ? AND t.occurred_on < ?
         WHERE m.household_id = ?
@@ -764,25 +992,25 @@ def summary():
         """,
         (household_id, start, end, household_id),
     )
-    income = sum(row["total"] for row in category_totals if row["type"] == "income")
-    expense = sum(row["total"] for row in category_totals if row["type"] == "expense")
+    income = sum(round(row["total"]*100) for row in category_totals if row["type"] == "income") / 100
+    expense = sum(round(row["total"]*100) for row in category_totals if row["type"] == "expense") / 100
     budget = one("SELECT amount FROM budgets WHERE household_id = ? AND month = ? AND category_id IS NULL", (household_id, month))
-    asset_total = one("SELECT COALESCE(SUM(amount), 0) AS total FROM assets WHERE household_id = ? AND type = 'asset'", (household_id,))["total"]
-    liability_total = one("SELECT COALESCE(SUM(amount), 0) AS total FROM assets WHERE household_id = ? AND type = 'liability'", (household_id,))["total"]
-    account_total = one("SELECT COALESCE(SUM(balance), 0) AS total FROM accounts WHERE household_id = ?", (household_id,))["total"]
+    asset_total = one("SELECT COALESCE(SUM(CAST(ROUND(amount*100) AS INTEGER)), 0)/100.0 AS total FROM assets WHERE household_id = ? AND type = 'asset'", (household_id,))["total"]
+    liability_total = one("SELECT COALESCE(SUM(CAST(ROUND(amount*100) AS INTEGER)), 0)/100.0 AS total FROM assets WHERE household_id = ? AND type = 'liability'", (household_id,))["total"]
+    account_total = one("SELECT COALESCE(SUM(CAST(ROUND(balance*100) AS INTEGER)), 0)/100.0 AS total FROM accounts WHERE household_id = ?", (household_id,))["total"]
     return jsonify(
         {
             "month": month,
             "income": income,
             "expense": expense,
-            "net": income - expense,
+            "net": round(income - expense, 2),
             "budget": budget["amount"] if budget else 0,
             "categoryTotals": category_totals,
             "memberTotals": member_totals,
-            "recent": transaction_select(limit=8),
+            "recent": transaction_select("AND t.occurred_on>=? AND t.occurred_on<?", (start, end), limit=8),
             "trend": rows(
                 """
-                SELECT occurred_on, type, SUM(amount) AS total
+                SELECT occurred_on, type, SUM(CAST(ROUND(amount*100) AS INTEGER))/100.0 AS total
                 FROM transactions
                 WHERE household_id = ? AND occurred_on >= ? AND occurred_on < ?
                 GROUP BY occurred_on, type
@@ -790,7 +1018,7 @@ def summary():
                 """,
                 (household_id, start, end),
             ),
-            "netWorth": account_total + asset_total - liability_total,
+            "netWorth": round(account_total + asset_total - liability_total, 2),
             "assetTotal": asset_total,
             "liabilityTotal": liability_total,
         }
@@ -799,51 +1027,36 @@ def summary():
 
 @app.route("/api/transactions", methods=["GET", "POST"])
 def transactions():
-    if request.method == "POST" and not can_write_data():
-        return forbidden()
-    db = get_db()
-    household_id = current_household_id()
     if request.method == "POST":
-        data = request.get_json(force=True)
-        tx_type = data.get("type", "expense")
-        amount = float(data["amount"])
-        category_id = data.get("category_id") or None
-        account_id = int(data["account_id"])
-        to_account_id = int(data["to_account_id"]) if data.get("to_account_id") else None
-        member_id = int(data["member_id"])
-        occurred_on = data.get("occurred_on") or date.today().isoformat()
-        note = (data.get("note") or "").strip()
-        cur = db.execute(
-            """
-            INSERT INTO transactions
-            (household_id, type, amount, category_id, account_id, to_account_id, member_id, note, occurred_on, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (household_id, tx_type, amount, category_id, account_id, to_account_id, member_id, note, occurred_on, datetime.now().isoformat(timespec="seconds")),
-        )
-        apply_account_effect(db, tx_type, amount, account_id, to_account_id)
-        db.commit()
-        return jsonify({"id": cur.lastrowid}), 201
+        if not can_write_data():
+            return forbidden()
+        key = insert_transaction(payload())
+        get_db().commit()
+        return jsonify(id=key), 201
 
     clauses = []
     params: list = []
     for key, column in [("type", "t.type"), ("category_id", "t.category_id"), ("account_id", "t.account_id"), ("member_id", "t.member_id")]:
         value = request.args.get(key)
         if value:
-            clauses.append(f"{column} = ?")
-            params.append(value)
+            if key == "account_id":
+                clauses.append("(t.account_id = ? OR t.to_account_id = ?)")
+                params.extend([value, value])
+            else:
+                clauses.append(f"{column} = ?")
+                params.append(value)
     if request.args.get("start"):
         clauses.append("t.occurred_on >= ?")
-        params.append(request.args["start"])
+        params.append(day_value(request.args["start"]))
     if request.args.get("end"):
         clauses.append("t.occurred_on <= ?")
-        params.append(request.args["end"])
+        params.append(day_value(request.args["end"]))
     if request.args.get("q"):
-        clauses.append("(t.note LIKE ? OR c.name LIKE ? OR a.name LIKE ? OR m.name LIKE ?)")
+        clauses.append("(t.note LIKE ? OR c.name LIKE ? OR a.name LIKE ? OR ta.name LIKE ? OR m.name LIKE ?)")
         keyword = f"%{request.args['q']}%"
-        params.extend([keyword, keyword, keyword, keyword])
+        params.extend([keyword] * 5)
     where = f"AND {' AND '.join(clauses)}" if clauses else ""
-    return jsonify(transaction_select(where, tuple(params), limit=500))
+    return jsonify(transaction_select(where, tuple(params)))
 
 
 @app.route("/api/transactions/<int:transaction_id>", methods=["PATCH", "DELETE"])
@@ -859,77 +1072,47 @@ def update_transaction(transaction_id: int):
     if not existing:
         return jsonify({"error": "not found"}), 404
 
-    if request.method == "DELETE":
-        reverse_account_effect(db, existing["type"], existing["amount"], existing["account_id"], existing["to_account_id"])
-        db.execute("DELETE FROM transactions WHERE id = ? AND household_id = ?", (transaction_id, household_id))
-        db.commit()
-        return jsonify({"ok": True})
+    data = payload() if request.method == "PATCH" else {}
+    version = integer(data.get("version", request.args.get("version", existing["version"])), "版本")
+    if version != existing["version"]:
+        return jsonify(error="流水已更新，请刷新后重新编辑"), 409
+    tx = transaction_values(dict(existing) | data) if request.method == "PATCH" else None
 
-    data = request.get_json(force=True)
-    tx_type = data.get("type", existing["type"])
-    if tx_type not in {"income", "expense", "transfer"}:
-        return jsonify({"error": "invalid type"}), 400
-    amount = float(data.get("amount", existing["amount"]))
-    if amount <= 0:
-        return jsonify({"error": "invalid amount"}), 400
-    category_id = data.get("category_id") or None
-    account_id = int(data.get("account_id", existing["account_id"]))
-    to_account_id = int(data["to_account_id"]) if data.get("to_account_id") else None
-    member_id = int(data.get("member_id", existing["member_id"]))
-    occurred_on = data.get("occurred_on") or existing["occurred_on"]
-    note = (data.get("note") or "").strip()
-
-    if tx_type == "transfer":
-        category_id = None
-        if not to_account_id or to_account_id == account_id:
-            return jsonify({"error": "invalid transfer account"}), 400
-    else:
-        to_account_id = None
-
-    account_ids = [account_id] + ([to_account_id] if to_account_id else [])
-    placeholders = ",".join("?" for _ in account_ids)
-    valid_accounts = db.execute(
-        f"SELECT COUNT(*) AS total FROM accounts WHERE household_id = ? AND id IN ({placeholders})",
-        (household_id, *account_ids),
-    ).fetchone()["total"]
-    if valid_accounts != len(account_ids):
-        return jsonify({"error": "invalid account"}), 400
-    if not db.execute("SELECT 1 FROM members WHERE id = ? AND household_id = ?", (member_id, household_id)).fetchone():
-        return jsonify({"error": "invalid member"}), 400
-    if category_id and not db.execute(
-        "SELECT 1 FROM categories WHERE id = ? AND household_id = ? AND type = ?",
-        (category_id, household_id, tx_type),
-    ).fetchone():
-        return jsonify({"error": "invalid category"}), 400
-
+    # The first balance write opens SQLite's transaction. If the revision changed
+    # between read and write, roll back the reversal as well as the change.
     reverse_account_effect(db, existing["type"], existing["amount"], existing["account_id"], existing["to_account_id"])
-    db.execute(
-        """
-        UPDATE transactions
-        SET type = ?, amount = ?, category_id = ?, account_id = ?, to_account_id = ?,
-            member_id = ?, note = ?, occurred_on = ?
-        WHERE id = ? AND household_id = ?
-        """,
-        (tx_type, amount, category_id, account_id, to_account_id, member_id, note, occurred_on, transaction_id, household_id),
-    )
-    apply_account_effect(db, tx_type, amount, account_id, to_account_id)
+    if tx is None:
+        result = db.execute("DELETE FROM transactions WHERE id=? AND household_id=? AND version=?",
+                            (transaction_id, household_id, version))
+    else:
+        result = db.execute("""UPDATE transactions SET type=:type,amount=:amount,category_id=:category_id,
+            account_id=:account_id,to_account_id=:to_account_id,member_id=:member_id,note=:note,
+            occurred_on=:occurred_on,version=version+1
+            WHERE id=:id AND household_id=:household_id AND version=:version""",
+            dict(tx, id=transaction_id, version=version))
+    if result.rowcount != 1:
+        db.rollback()
+        return jsonify(error="流水已更新，请刷新后重新编辑"), 409
+    if tx:
+        apply_account_effect(db, tx["type"], tx["amount"], tx["account_id"], tx["to_account_id"])
     db.commit()
-    return jsonify({"ok": True})
+    return jsonify(ok=True)
 
 
 @app.route("/api/text-transactions", methods=["POST"])
 def create_text_transaction():
     if not can_write_data():
         return forbidden()
-    data = request.get_json(force=True)
-    original = (data.get("text") or "").strip()
-    amount_matches = list(re.finditer(r"(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*(?:元|块|rmb|RMB)?", original))
-    if not amount_matches:
-        return jsonify({"error": "missing amount"}), 400
-    amount_match = amount_matches[-1]
-    amount = float(amount_match.group(1))
-    if amount <= 0:
-        return jsonify({"error": "missing amount"}), 400
+    data = payload()
+    original = text_value(data.get("text"), "记账内容", limit=500)
+    matches = list(re.finditer(r"(?:[￥¥]\s*)?(-?\d+(?:\.\d+)?)(?:\s*(?:元|块|rmb))?", original, re.I))
+    marked = [x for x in matches if x.group(0) != x.group(1)]
+    if not matches:
+        raise InvalidInput("missing amount")
+    if len(marked or matches) != 1:
+        raise InvalidInput("有多个数字，请用元标明唯一的交易金额")
+    amount_match = (marked or matches)[0]
+    amount = money(amount_match.group(1))
 
     household_id = current_household_id()
     db = get_db()
@@ -941,51 +1124,32 @@ def create_text_transaction():
         ("支付宝", "wallet"), ("微信", "wallet"), ("信用卡", "credit"),
         ("银行卡", "debit"), ("储蓄卡", "debit"), ("现金", "cash"),
     ]
-    mentioned_tokens = sorted(
-        [(original.find(name), name) for name, _ in account_specs if name in original],
-        key=lambda item: item[0],
-    )
-    account_tokens = []
-    for _, token in mentioned_tokens:
-        canonical = "银行卡" if token == "储蓄卡" else token
-        if canonical not in [("银行卡" if item == "储蓄卡" else item) for item in account_tokens]:
-            account_tokens.append(token)
+    existing = rows("SELECT * FROM accounts WHERE household_id=? ORDER BY id", (household_id,))
+    aliases = {"储蓄卡": "银行卡"}
+    spec = dict(account_specs)
+    names = set(spec) | {a["name"] for a in existing if a["name"]}
+    pattern = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+    account_tokens = list(dict.fromkeys(re.findall(pattern, original)))
 
-    def get_or_create_account(token: str) -> sqlite3.Row:
-        canonical_name = "银行卡" if token == "储蓄卡" else token
-        found = db.execute(
-            "SELECT * FROM accounts WHERE household_id = ? AND name = ?",
-            (household_id, canonical_name),
-        ).fetchone()
-        if not found:
-            account_type = next(kind for name, kind in account_specs if name == token)
-            cur = db.execute(
-                "INSERT INTO accounts (household_id, name, type, balance, color) VALUES (?, ?, ?, 0, ?)",
-                (household_id, canonical_name, account_type, "#38bdf8"),
-            )
-            found = db.execute("SELECT * FROM accounts WHERE id = ?", (cur.lastrowid,)).fetchone()
-        return found
+    def get_or_create_account(token):
+        name = aliases.get(token, token)
+        matches = [a for a in existing if a["name"] == token] or [a for a in existing if name in a["name"]]
+        if len(matches) > 1:
+            raise InvalidInput("匹配到多个账户，请写出完整的账户名称")
+        if matches:
+            return matches[0]
+        cur = db.execute("INSERT INTO accounts (household_id,name,type) VALUES (?,?,?)",
+                         (household_id, name, spec[token]))
+        return {"id": cur.lastrowid, "name": name}
 
-    account_token = account_tokens[0] if account_tokens else ""
-    account = get_or_create_account(account_token) if account_token else None
+    if tx_type == "transfer" and len(account_tokens) != 2:
+        raise InvalidInput("请按顺序写出转出和转入账户")
+    if tx_type != "transfer" and len(account_tokens) > 1:
+        raise InvalidInput("请指定一个付款或收款账户")
+    account = get_or_create_account(account_tokens[0]) if account_tokens else (existing[0] if existing else None)
     if not account:
-        account = db.execute("SELECT * FROM accounts WHERE household_id = ? ORDER BY id LIMIT 1", (household_id,)).fetchone()
-        if not account:
-            account_token = "现金"
-            account = get_or_create_account(account_token)
-
-    to_account = None
-    if tx_type == "transfer":
-        if len(account_tokens) > 1:
-            to_account = get_or_create_account(account_tokens[1])
-        else:
-            to_account = db.execute(
-                "SELECT * FROM accounts WHERE household_id = ? AND id != ? ORDER BY id LIMIT 1",
-                (household_id, account["id"]),
-            ).fetchone()
-            if not to_account:
-                fallback_token = "银行卡" if account["name"] != "银行卡" else "现金"
-                to_account = get_or_create_account(fallback_token)
+        raise InvalidInput("请先创建账户")
+    to_account = get_or_create_account(account_tokens[1]) if tx_type == "transfer" else None
 
     category_groups = [
         ("餐饮", ("早饭", "早餐", "午饭", "午餐", "晚饭", "晚餐", "吃饭", "外卖", "奶茶", "咖啡", "水果", "买菜", "包子", "面包", "食堂")),
@@ -996,11 +1160,10 @@ def create_text_transaction():
         ("医疗", ("医院", "药", "挂号", "体检", "门诊", "牙", "医疗")),
         ("教育", ("学费", "课程", "培训", "书", "考试", "文具", "教育")),
         ("娱乐", ("电影", "游戏", "旅游", "会员", "演唱会", "KTV", "ktv")),
-        ("工资", income_words),
         ("理财", ("理财", "利息", "分红", "基金", "股票", "收益")),
+        ("工资", income_words),
     ]
     category_name = "转账" if tx_type == "transfer" else "其他收入" if tx_type == "income" else "其他支出"
-    category_token = ""
     existing_categories = [] if tx_type == "transfer" else db.execute(
         "SELECT * FROM categories WHERE household_id = ? AND type = ? ORDER BY LENGTH(name) DESC",
         (household_id, tx_type),
@@ -1008,13 +1171,13 @@ def create_text_transaction():
     direct_category = next((item for item in existing_categories if item["name"] in original), None)
     if direct_category:
         category_name = direct_category["name"]
-        category_token = direct_category["name"]
     else:
         for name, keywords in category_groups:
+            if (name in ("工资", "理财")) != (tx_type == "income"):
+                continue
             token = next((keyword for keyword in keywords if keyword in original), "")
             if token:
                 category_name = name
-                category_token = token
                 break
     category = None if tx_type == "transfer" else db.execute(
         "SELECT * FROM categories WHERE household_id = ? AND name = ? AND type = ?",
@@ -1028,7 +1191,7 @@ def create_text_transaction():
         )
         category = db.execute("SELECT * FROM categories WHERE id = ?", (cur.lastrowid,)).fetchone()
 
-    member_id = session.get("member_id")
+    member_id = owned_id("members", data.get("member_id", session["member_id"]), "成员")
     member = db.execute("SELECT * FROM members WHERE id = ? AND household_id = ?", (member_id, household_id)).fetchone() if member_id else None
     if not member:
         member = db.execute("SELECT * FROM members WHERE household_id = ? ORDER BY id LIMIT 1", (household_id,)).fetchone()
@@ -1040,19 +1203,13 @@ def create_text_transaction():
         note = note.replace(token, "", 1)
     note = re.sub(r"^[\s,，。；;、:：-]+|[\s,，。；;、:：-]+$", "", note)
     note = note or category_name
-    occurred_on = data.get("occurred_on") or date.today().isoformat()
-    cur = db.execute(
-        """
-        INSERT INTO transactions
-        (household_id, type, amount, category_id, account_id, to_account_id, member_id, note, occurred_on, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (household_id, tx_type, amount, category["id"] if category else None, account["id"], to_account["id"] if to_account else None, member["id"], note, occurred_on, datetime.now().isoformat(timespec="seconds")),
-    )
-    apply_account_effect(db, tx_type, amount, account["id"], to_account["id"] if to_account else None)
+    occurred_on = day_value(data.get("occurred_on", date.today().isoformat()))
+    key = insert_transaction(dict(type=tx_type, amount=amount, category_id=category["id"] if category else None,
+                                  account_id=account["id"], to_account_id=to_account["id"] if to_account else None,
+                                  member_id=member["id"], note=note, occurred_on=occurred_on))
     db.commit()
     return jsonify({
-        "id": cur.lastrowid,
+        "id": key,
         "type": tx_type,
         "amount": amount,
         "account": account["name"],
@@ -1067,11 +1224,13 @@ def create_text_transaction():
 def budgets():
     if not can_write_data():
         return forbidden()
-    data = request.get_json(force=True)
+    data = payload()
     household_id = current_household_id()
-    month = data.get("month") or date.today().strftime("%Y-%m")
+    month = month_value(data.get("month"))
     category_id = data.get("category_id") or None
-    amount = float(data["amount"])
+    amount = money(data.get("amount"))
+    if category_id is not None:
+        category_id = owned_id("categories", category_id, "预算分类", "expense")
     db = get_db()
     if category_id is None:
         existing = db.execute("SELECT id FROM budgets WHERE household_id = ? AND month = ? AND category_id IS NULL", (household_id, month)).fetchone()
@@ -1093,10 +1252,12 @@ def budgets():
 def accounts():
     if not can_write_data():
         return forbidden()
-    data = request.get_json(force=True)
+    data = payload()
+    if data.get("type", "wallet") not in ('wallet', 'debit', 'credit', 'cash'):
+        raise InvalidInput("类型无效")
     cur = get_db().execute(
         "INSERT INTO accounts (household_id, name, type, balance, color) VALUES (?, ?, ?, ?, ?)",
-        (current_household_id(), data["name"].strip(), data.get("type", "wallet"), float(data.get("balance", 0)), data.get("color", "#38bdf8")),
+        (current_household_id(), text_value(data.get("name"), "名称"), data.get("type", "wallet"), money(data.get("balance") or 0, signed=True), color_value(data)),
     )
     get_db().commit()
     return jsonify({"id": cur.lastrowid}), 201
@@ -1106,10 +1267,12 @@ def accounts():
 def categories():
     if not can_write_data():
         return forbidden()
-    data = request.get_json(force=True)
+    data = payload()
+    if data.get("type", "expense") not in ('income', 'expense'):
+        raise InvalidInput("类型无效")
     cur = get_db().execute(
         "INSERT INTO categories (household_id, name, type, color) VALUES (?, ?, ?, ?)",
-        (current_household_id(), data["name"].strip(), data.get("type", "expense"), data.get("color", "#38bdf8")),
+        (current_household_id(), text_value(data.get("name"), "名称"), data.get("type", "expense"), color_value(data)),
     )
     get_db().commit()
     return jsonify({"id": cur.lastrowid}), 201
@@ -1119,10 +1282,12 @@ def categories():
 def members():
     if not is_household_admin():
         return forbidden()
-    data = request.get_json(force=True)
+    data = payload()
+    if data.get("role", "成员") not in ('管理员', '成员', '只读'):
+        raise InvalidInput("类型无效")
     cur = get_db().execute(
         "INSERT INTO members (household_id, name, role) VALUES (?, ?, ?)",
-        (current_household_id(), data["name"].strip(), data.get("role", "成员")),
+        (current_household_id(), text_value(data.get("name"), "名称"), data.get("role", "成员")),
     )
     get_db().commit()
     return jsonify({"id": cur.lastrowid}), 201
@@ -1137,11 +1302,13 @@ def delete_member(member_id: int):
     member = db.execute("SELECT id FROM members WHERE id = ? AND household_id = ?", (member_id, household_id)).fetchone()
     if not member:
         return jsonify({"error": "not found"}), 404
+    if session["member_id"] == member_id or one(
+        "SELECT id FROM users WHERE member_id=? AND household_id=?", (member_id, household_id)
+    ) or one("SELECT id FROM recurring_transactions WHERE member_id=? AND household_id=?", (member_id, household_id)):
+        return jsonify(error="请先处理成员关联的登录账号或周期账单"), 409
     usage = db.execute("SELECT COUNT(*) AS total FROM transactions WHERE member_id = ? AND household_id = ?", (member_id, household_id)).fetchone()["total"]
     if usage:
         return jsonify({"error": "member in use"}), 409
-    db.execute("DELETE FROM users WHERE member_id = ? AND household_id = ?", (member_id, household_id))
-    db.execute("DELETE FROM recurring_transactions WHERE member_id = ? AND household_id = ?", (member_id, household_id))
     db.execute("DELETE FROM members WHERE id = ? AND household_id = ?", (member_id, household_id))
     db.commit()
     return jsonify({"ok": True})
@@ -1151,23 +1318,25 @@ def delete_member(member_id: int):
 def member_accounts():
     if not is_household_admin():
         return forbidden()
-    data = request.get_json(force=True)
+    data = payload()
     household_id = current_household_id()
-    username = data["username"].strip()
-    display_name = (data.get("display_name") or "").strip()
-    password = data["password"]
-    member_id = int(data["member_id"])
+    username = text_value(data.get("username"), "账号")
+    display_name = text_value(data.get("display_name"), "姓名")
+    password = data.get("password")
+    if not isinstance(password, str) or not password.strip() or len(password) > 128:
+        raise InvalidInput("密码无效")
+    member_id = integer(data.get("member_id"))
     role = data.get("role") or "viewer"
     if not valid_chinese_name(display_name):
         return jsonify({"error": "display name must be chinese"}), 400
     if not valid_english_username(username):
         return jsonify({"error": "username must be english"}), 400
-    if role not in {"household_admin", "editor", "viewer"}:
+    if role not in ("household_admin", "editor", "viewer"):
         return jsonify({"error": "invalid role"}), 400
     member = one("SELECT * FROM members WHERE id = ? AND household_id = ?", (member_id, household_id))
     if not member:
         return jsonify({"error": "member not found"}), 404
-    if len(password) < 6:
+    if len(password) < 12:
         return jsonify({"error": "password too short"}), 400
     if one("SELECT id FROM users WHERE username = ?", (username,)):
         return jsonify({"error": "username exists"}), 409
@@ -1195,6 +1364,8 @@ def delete_member_account(user_id: int):
         return jsonify({"error": "not found"}), 404
     if user["role"] == "super_admin":
         return jsonify({"error": "cannot delete super admin"}), 409
+    if user["role"] == "household_admin" and not another_admin(current_household_id(), user_id):
+        return jsonify(error="家庭必须保留一位可用管理员"), 409
     db.execute("DELETE FROM users WHERE id = ? AND household_id = ?", (user_id, current_household_id()))
     db.commit()
     return jsonify({"ok": True})
@@ -1204,17 +1375,19 @@ def delete_member_account(user_id: int):
 def households():
     if not is_super_admin():
         return forbidden()
-    data = request.get_json(force=True)
-    household_name = data["name"].strip()
-    member_name = (data.get("member_name") or "我").strip()
-    display_name = (data.get("display_name") or "").strip()
-    username = data["username"].strip()
-    password = data["password"]
+    data = payload()
+    household_name = text_value(data.get("name"), "名称")
+    member_name = text_value(data.get("member_name", "我"), "成员名")
+    display_name = text_value(data.get("display_name"), "姓名")
+    username = text_value(data.get("username"), "账号")
+    password = data.get("password")
+    if not isinstance(password, str) or not password.strip() or len(password) > 128:
+        raise InvalidInput("密码无效")
     if not valid_chinese_name(display_name):
         return jsonify({"error": "display name must be chinese"}), 400
     if not valid_english_username(username):
         return jsonify({"error": "username must be english"}), 400
-    if len(password) < 6:
+    if len(password) < 12:
         return jsonify({"error": "password too short"}), 400
     if one("SELECT id FROM users WHERE username = ?", (username,)):
         return jsonify({"error": "username exists"}), 409
@@ -1241,25 +1414,40 @@ def households():
 def delete_household(household_id: int):
     if not is_super_admin():
         return forbidden()
-    if household_id in {1, current_household_id()}:
-        return jsonify({"error": "protected household"}), 409
+    return jsonify(error="禁止从账号列表删除整个家庭，请使用停用账号"), 409
+
+
+@app.patch("/api/admin/accounts/<int:user_id>")
+def set_admin_status(user_id):
+    if not is_super_admin():
+        return forbidden()
+    enabled = payload().get("enabled")
+    if not isinstance(enabled, bool):
+        raise InvalidInput("请选择账号状态")
     db = get_db()
-    household = db.execute("SELECT id FROM households WHERE id = ?", (household_id,)).fetchone()
-    if not household:
-        return jsonify({"error": "not found"}), 404
-    for table in ("transactions", "budgets", "recurring_transactions", "assets", "accounts", "categories", "users", "members"):
-        db.execute(f"DELETE FROM {table} WHERE household_id = ?", (household_id,))
-    db.execute("DELETE FROM households WHERE id = ?", (household_id,))
+    user = one("SELECT household_id,enabled FROM users WHERE id=? AND role='household_admin'", (user_id,))
+    if not user:
+        return jsonify(error="找不到家庭管理员"), 404
+    if not enabled and not another_admin(user["household_id"], user_id):
+        return jsonify(error="请先为该家庭指定另一位管理员"), 409
+    db.execute("UPDATE users SET enabled=?, auth_version=auth_version+1 WHERE id=? AND enabled<>?",
+               (enabled, user_id, enabled))
     db.commit()
-    return jsonify({"ok": True})
+    app.logger.warning("admin status changed actor=%d target=%d enabled=%s", session["user_id"], user_id, enabled)
+    return jsonify(ok=True)
+
+
+def another_admin(household_id, user_id):
+    return one("""SELECT id FROM users WHERE household_id=? AND id<>? AND enabled=1
+                  AND role='household_admin'""", (household_id, user_id))
 
 
 @app.route("/api/household", methods=["PATCH"])
 def update_household():
     if not is_household_admin():
         return forbidden()
-    data = request.get_json(force=True)
-    name = data["name"].strip()
+    data = payload()
+    name = text_value(data.get("name"), "名称")
     if not name:
         return jsonify({"error": "name required"}), 400
     get_db().execute("UPDATE households SET name = ? WHERE id = ?", (name, current_household_id()))
@@ -1271,29 +1459,17 @@ def update_household():
 def recurring():
     if not can_write_data():
         return forbidden()
-    data = request.get_json(force=True)
-    cur = get_db().execute(
-        """
-        INSERT INTO recurring_transactions
-        (household_id, name, type, amount, category_id, account_id, to_account_id, member_id, day_of_month, active, note)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            current_household_id(),
-            data["name"].strip(),
-            data.get("type", "expense"),
-            float(data["amount"]),
-            data.get("category_id") or None,
-            int(data["account_id"]),
-            int(data["to_account_id"]) if data.get("to_account_id") else None,
-            int(data["member_id"]),
-            int(data.get("day_of_month", 1)),
-            1 if data.get("active", True) else 0,
-            data.get("note", ""),
-        ),
-    )
+    data = payload()
+    tx = transaction_values(data)
+    day = integer(data.get("day_of_month", 1), "每月日期")
+    if day > 28 or not isinstance(data.get("active", True), bool):
+        raise InvalidInput("请检查启用状态和每月日期（1 至 28 日）")
+    cur = get_db().execute("""INSERT INTO recurring_transactions
+        (household_id,name,type,amount,category_id,account_id,to_account_id,member_id,day_of_month,active,note)
+        VALUES (:household_id,:name,:type,:amount,:category_id,:account_id,:to_account_id,:member_id,:day,:active,:note)""",
+        dict(tx, name=text_value(data.get("name"), "名称"), day=day, active=data.get("active", True)))
     get_db().commit()
-    return jsonify({"id": cur.lastrowid}), 201
+    return jsonify(id=cur.lastrowid), 201
 
 
 @app.route("/api/recurring/<int:item_id>/generate", methods=["POST"])
@@ -1304,113 +1480,144 @@ def generate_recurring(item_id: int):
     item = one("SELECT * FROM recurring_transactions WHERE id = ? AND household_id = ?", (item_id, household_id))
     if not item:
         return jsonify({"error": "not found"}), 404
-    data = request.get_json(silent=True) or {}
-    month = data.get("month") or date.today().strftime("%Y-%m")
-    day = min(max(int(item["day_of_month"]), 1), 28)
-    occurred_on = f"{month}-{day:02d}"
-    db = get_db()
-    cur = db.execute(
-        """
-        INSERT INTO transactions
-        (household_id, type, amount, category_id, account_id, to_account_id, member_id, note, occurred_on, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            household_id,
-            item["type"],
-            item["amount"],
-            item["category_id"],
-            item["account_id"],
-            item["to_account_id"],
-            item["member_id"],
-            item["note"] or item["name"],
-            occurred_on,
-            datetime.now().isoformat(timespec="seconds"),
-        ),
-    )
-    apply_account_effect(db, item["type"], item["amount"], item["account_id"], item["to_account_id"])
-    db.commit()
-    return jsonify({"id": cur.lastrowid, "occurred_on": occurred_on}), 201
+    if not item["active"]:
+        return jsonify(error="周期账单已停用"), 409
+    month = month_value(payload().get("month"))
+    day = item["day_of_month"]
+    if not 1 <= day <= 28:
+        raise InvalidInput("无效的周期日期")
+    item.update(occurred_on=f"{month}-{day:02d}", note=item["note"] or item["name"])
+    # Older databases did not keep a template identifier. Never rewrite historical data.
+    if one("""SELECT id FROM transactions WHERE household_id=:household_id AND (
+              (recurring_id=:id AND recurring_month=:month) OR
+              (recurring_id IS NULL AND occurred_on=:occurred_on AND type=:type AND amount=:amount
+               AND account_id=:account_id AND member_id=:member_id AND category_id IS :category_id
+               AND (type!='transfer' OR to_account_id IS :to_account_id) AND note IN (:note,:name)))""",
+           dict(item, month=month)):
+        return jsonify(error="该月已生成或存在相同流水，请先核对"), 409
+    key = insert_transaction(item, item_id, month)
+    get_db().commit()
+    return jsonify(id=key, occurred_on=item["occurred_on"]), 201
 
 
 @app.route("/api/assets", methods=["POST"])
 def assets():
     if not can_write_data():
         return forbidden()
-    data = request.get_json(force=True)
+    data = payload()
+    if data.get("type", "asset") not in ('asset', 'liability'):
+        raise InvalidInput("类型无效")
     cur = get_db().execute(
         "INSERT INTO assets (household_id, name, type, amount, note) VALUES (?, ?, ?, ?, ?)",
-        (current_household_id(), data["name"].strip(), data.get("type", "asset"), float(data.get("amount", 0)), data.get("note", "")),
+        (current_household_id(), text_value(data.get("name"), "名称"), data.get("type", "asset"), money(data.get("amount")), text_value(data.get("note", ""), "备注", optional=True, limit=4000)),
     )
     get_db().commit()
     return jsonify({"id": cur.lastrowid}), 201
 
 
-@app.route("/api/export/transactions.csv")
-def export_transactions():
-    output = io.StringIO()
-    writer = csv.writer(output)
-    writer.writerow(["date", "type", "amount", "category", "account", "member", "note"])
-    for item in transaction_select(limit=5000):
-        writer.writerow([item["occurred_on"], item["type"], item["amount"], item["category_name"] or "", item["account_name"], item["member_name"], item["note"] or ""])
-    return Response(
-        output.getvalue(),
-        mimetype="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=family-ledger-transactions.csv"},
-    )
+@app.get("/api/export/transactions.<extension>")
+def export_transactions(extension):
+    if extension not in MIME:
+        raise InvalidInput("不支持该导出格式")
+    month = month_value(request.args["month"]) if request.args.get("month") else ""
+    if month:
+        records = transaction_select("AND t.occurred_on>=? AND t.occurred_on<?", month_range(month))
+    else:
+        records = transaction_select()
+    if extension == "csv":
+        data = export_csv(records)
+    elif extension == "xlsx":
+        data = export_excel(records)
+    else:
+        name = one("SELECT name FROM households WHERE id=?", (current_household_id(),))["name"]
+        title = f"{name} · 流水明细    {month or '全部日期'}"
+        data = (export_pdf if extension == "pdf" else export_word)(records, title)
+    filename = f"family-ledger-{month or 'transactions'}.{extension}"
+    return Response(data, content_type=MIME[extension],
+                    headers={"Content-Disposition": f"attachment; filename={filename}", "Cache-Control": "no-store"})
 
 
-@app.route("/api/import/transactions", methods=["POST"])
+@app.get("/api/import/template.xlsx")
+def import_template():
+    return Response(export_excel([]), content_type=MIME["xlsx"],
+                    headers={"Content-Disposition": "attachment; filename=family-ledger-template.xlsx"})
+
+
+def named_id(table, name, label, kind=None):
+    sql = f"SELECT id FROM {table} WHERE household_id=? AND name=?"
+    params = (current_household_id(), name)
+    if kind:
+        sql += " AND type=?"
+        params += (kind,)
+    matches = rows(sql, params)
+    if len(matches) != 1:
+        raise InvalidInput(f"{label}未匹配到唯一记录，请核对名称")
+    return matches[0]["id"]
+
+
+def import_record(row):
+    kind = row["type"].strip()
+    category = row.get("category", "").strip()
+    return dict(type=kind, amount=row["amount"], occurred_on=row["date"].strip(), note=row.get("note", ""),
+                account_id=named_id("accounts", row["account"].strip(), "账户"),
+                member_id=named_id("members", row["member"].strip(), "成员"),
+                category_id=named_id("categories", category, "分类", kind) if category else None,
+                to_account_id=named_id("accounts", row.get("to_account", "").strip(), "转入账户")
+                if kind == "transfer" else None)
+
+
+@app.post("/api/import/transactions")
 def import_transactions():
     if not can_write_data():
         return forbidden()
-    payload = request.get_json(force=True)
-    content = payload.get("csv", "")
-    reader = csv.DictReader(io.StringIO(content))
-    db = get_db()
-    household_id = current_household_id()
-    created = 0
-    defaults = {
-        "account_id": one("SELECT id FROM accounts WHERE household_id = ? ORDER BY id LIMIT 1", (household_id,))["id"],
-        "member_id": one("SELECT id FROM members WHERE household_id = ? ORDER BY id LIMIT 1", (household_id,))["id"],
-    }
-    for row in reader:
-        tx_type = row.get("type") or "expense"
-        amount = float(row.get("amount") or 0)
-        if amount <= 0:
-            continue
-        category_id = None
-        if row.get("category"):
-            category = db.execute("SELECT id FROM categories WHERE household_id = ? AND name = ? AND type = ?", (household_id, row["category"], tx_type)).fetchone()
-            if category:
-                category_id = category["id"]
-        account_id = defaults["account_id"]
-        if row.get("account"):
-            account = db.execute("SELECT id FROM accounts WHERE household_id = ? AND name = ?", (household_id, row["account"])).fetchone()
-            if account:
-                account_id = account["id"]
-        member_id = defaults["member_id"]
-        if row.get("member"):
-            member = db.execute("SELECT id FROM members WHERE household_id = ? AND name = ?", (household_id, row["member"])).fetchone()
-            if member:
-                member_id = member["id"]
-        db.execute(
-            """
-            INSERT INTO transactions
-            (household_id, type, amount, category_id, account_id, member_id, note, occurred_on, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (household_id, tx_type, amount, category_id, account_id, member_id, row.get("note", ""), row.get("date") or date.today().isoformat(), datetime.now().isoformat(timespec="seconds")),
-        )
-        apply_account_effect(db, tx_type, amount, account_id)
-        created += 1
-    db.commit()
-    return jsonify({"created": created})
+    preview = request.args.get("preview") == "1"
+    excel = False
+    if request.mimetype == "multipart/form-data":
+        upload = request.files.get("file")
+        if upload is None or not upload.filename:
+            raise InvalidInput("请选择一个 CSV 或 Excel 文件")
+        extension = Path(upload.filename).suffix.lower()
+        # WeChat may replace the original filename with a temporary path.
+        if extension in ("", ".tmp") and request.form.get("format") in {"xlsx", "csv"}:
+            extension = "." + request.form["format"]
+        if extension not in {".csv", ".xlsx"}:
+            raise InvalidInput("仅支持 .csv 和 .xlsx 文件")
+        excel = extension == ".xlsx"
+        content = upload.read()
+    else:
+        content = payload().get("csv")
+        if not isinstance(content, str) or not content.strip():
+            raise InvalidInput("请粘贴 CSV 内容")
+
+    count = 0
+    totals = {"income": 0, "expense": 0, "transfer": 0}
+    try:
+        if not excel and isinstance(content, bytes):
+            content = decode_csv(content)
+        source = excel_rows(content) if excel else csv_rows(content)
+        for number, row in read_records(source, excel):
+            try:
+                tx = transaction_values(import_record(row))
+                if not preview:
+                    write_transaction(tx)
+            except InvalidInput as exc:
+                raise InvalidInput(f"第 {number} 行有误，{exc}") from exc
+            totals[tx["type"]] += round(tx["amount"] * 100)
+            count += 1
+        if not count:
+            raise InvalidInput("没有可导入的流水")
+    except ValueError as exc:
+        get_db().rollback()
+        raise InvalidInput(f"{exc}。未导入任何流水") from exc
+    if preview:
+        return jsonify(count=count, totals={k: v / 100 for k, v in totals.items()})
+    get_db().commit()
+    return jsonify(created=count)
 
 
 if __name__ == "__main__":
     init_db()
-    host = os.environ.get("FLASK_HOST", "0.0.0.0")
+    host = os.environ.get("FLASK_HOST", "127.0.0.1")
     port = int(os.environ.get("FLASK_PORT", "5050"))
-    debug = os.environ.get("FLASK_DEBUG", "1").lower() in {"1", "true", "yes", "on"}
+    debug = os.environ.get("FLASK_DEBUG", "0").lower() in {"1", "true", "yes", "on"}
     app.run(host=host, port=port, debug=debug)

@@ -46,3 +46,6 @@
 textarea {
   margin-bottom: 18rpx;
 }
+.formats { display: grid; grid-template-columns: repeat(2,1fr); gap: 16rpx; }
+.formats button { width: 100%; font-size: 28rpx; background: #0876ac; }
+.action-link { color: #0876ac; font-size: 28rpx; text-align: center; margin-top: 24rpx; }

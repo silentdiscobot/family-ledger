@@ -2,6 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>超级管理员 - 家庭记账</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
@@ -24,6 +25,7 @@
           <span>用户名称</span>
           <strong>{{ username or "超级管理员" }}</strong>
           <form class="logout-form" method="post" action="/adminlogout">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
             <button type="submit">退出登录</button>
           </form>
         </div>
@@ -51,7 +53,7 @@
                 <input name="member_name" placeholder="家庭管理员成员名" required>
                 <input name="display_name" placeholder="用户名称（中文）" autocomplete="off" pattern="[\u4e00-\u9fff]{2,12}" required>
                 <input name="username" placeholder="登录用户名（英文字母）" autocomplete="off" pattern="[A-Za-z]{3,24}" required>
-                <input name="password" type="password" placeholder="至少 6 位密码" autocomplete="new-password" required>
+                <input name="password" type="password" placeholder="至少 12 位密码" minlength="12" maxlength="128" autocomplete="new-password" required>
                 <button type="submit">创建家庭管理员账号</button>
               </form>
             </article>
@@ -70,6 +72,7 @@
     </div>
 
     <div id="toast" class="toast"></div>
+    <script src="/static/ledger.js"></script>
     <script src="{{ url_for('static', filename='admin.js') }}"></script>
   </body>
 </html>

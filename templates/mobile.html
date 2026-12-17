@@ -2,9 +2,11 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>家庭记账手机版</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}?v=20260706-5">
+    <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}?v=20261217">
+    <link rel="stylesheet" href="/static/flows.css?v=20261217c">
   </head>
   <body>
     <main class="mobile-shell">
@@ -14,6 +16,7 @@
           <h1 id="mobileTitle">统计</h1>
         </div>
         <form method="post" action="/logout">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <button type="submit">退出</button>
         </form>
       </header>
@@ -89,46 +92,12 @@
         </div>
 
         <div class="subview" data-subview="import">
-          <article class="panel">
-            <h2>导出流水</h2>
-            <a class="primary-link" href="/api/export/transactions.csv">下载 CSV</a>
-          </article>
-          <article class="panel">
-            <h2>导入 CSV 文本</h2>
-            <form id="mImportForm" class="stack-form">
-              <textarea name="csv" rows="8" placeholder="date,type,amount,category,account,member,note"></textarea>
-              <button type="submit">导入</button>
-            </form>
-          </article>
+          {% with mobile=true %}{% include "_exchange.html" %}{% endwith %}
         </div>
       </section>
 
       <section class="module" data-module="entry">
-        <article class="panel">
-          <h2>文字记账</h2>
-          <form id="mTextEntryForm" class="stack-form">
-            <textarea name="text" rows="3" placeholder="例如：支付宝早餐一个鸡蛋3.5元"></textarea>
-            <button type="submit">识别并记录</button>
-          </form>
-        </article>
-        <article class="panel">
-          <h2>记一笔</h2>
-          <form id="mTransactionForm" class="stack-form">
-            <div class="segmented">
-              <label><input type="radio" name="type" value="expense" checked><span>支出</span></label>
-              <label><input type="radio" name="type" value="income"><span>收入</span></label>
-              <label><input type="radio" name="type" value="transfer"><span>转账</span></label>
-            </div>
-            <input name="amount" type="number" step="0.01" placeholder="金额" required>
-            <select name="category_id" id="mCategorySelect"></select>
-            <select name="account_id" id="mAccountSelect"></select>
-            <select name="to_account_id" id="mToAccountSelect" class="hidden"></select>
-            <select name="member_id" id="mMemberSelect"></select>
-            <input name="occurred_on" id="mDateInput" type="date" required>
-            <input name="note" placeholder="备注">
-            <button type="submit">保存</button>
-          </form>
-        </article>
+        {% with mobile=true %}{% include "_entry.html" %}{% endwith %}
       </section>
 
       <section class="module" data-module="settings">
@@ -226,8 +195,9 @@
               <h3>新增登录账号</h3>
               <form id="mMemberAccountForm" class="stack-form">
                 <select name="member_id" id="mAccountMemberSelect"></select>
+                <input name="display_name" placeholder="用户名称（中文）" required>
                 <input name="username" placeholder="登录用户名" autocomplete="off" required>
-                <input name="password" type="password" placeholder="至少 6 位密码" required>
+                <input name="password" type="password" placeholder="至少 12 位密码" minlength="12" maxlength="128" required>
                 <select name="role">
                   <option value="editor">可记账成员</option>
                   <option value="viewer">只读成员</option>
@@ -254,7 +224,6 @@
                 <input name="day_of_month" type="number" min="1" max="28" value="1" placeholder="每月日期">
                 <select name="category_id" id="mRecurringCategory"></select>
                 <select name="account_id" id="mRecurringAccount"></select>
-                <select name="to_account_id" id="mRecurringToAccount"></select>
                 <select name="member_id" id="mRecurringMember"></select>
                 <input name="note" placeholder="备注">
                 <button type="submit">添加周期账单</button>
@@ -358,6 +327,7 @@
       </section>
     </dialog>
     <div id="mobileToast" class="mobile-toast"></div>
-    <script src="{{ url_for('static', filename='mobile.js') }}?v=20260706-5"></script>
+    <script src="/static/ledger.js?v=20261217c"></script>
+    <script src="{{ url_for('static', filename='mobile.js') }}?v=20261217b"></script>
   </body>
 </html>

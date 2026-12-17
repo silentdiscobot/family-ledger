@@ -1,0 +1,40 @@
+{% macro field_id(name) -%}
+  {{ 'm' ~ name if mobile else (name[0] | lower) ~ name[1:] }}
+{%- endmacro %}
+<div class="compose{% if not mobile %} panel glass narrow{% endif %}">
+  <section class="entry-method{% if mobile %} panel{% endif %}">
+    <h2 id="textEntryTitle">文字记账</h2>
+    <form id="{{ field_id('TextEntryForm') }}" class="{{ 'stack-form' if mobile else 'text-entry-form' }}"
+          data-entry="text" aria-labelledby="textEntryTitle">
+      <textarea name="text" rows="{{ 3 if mobile else 2 }}" required maxlength="500"
+                aria-label="记账内容" placeholder="例如：支付宝早餐一个鸡蛋3.5元"></textarea>
+      <button class="primary-btn" type="submit">识别并记录</button>
+      <p id="textEntryHint" class="muted" aria-live="polite">按今天的日期记入当前成员名下。识别时可能自动新增账户和分类。</p>
+    </form>
+  </section>
+
+  <section class="entry-method{% if mobile %} panel{% endif %}">
+    <h2 id="manualEntryTitle">手动记账</h2>
+    <form id="{{ field_id('TransactionForm') }}" class="{{ 'stack-form' if mobile else 'entry-form' }}"
+          data-entry="manual" aria-labelledby="manualEntryTitle">
+      <div class="segmented" role="group" aria-label="交易类型">
+        {% for value, title in [('expense','支出'), ('income','收入'), ('transfer','转账')] %}
+        <label><input type="radio" name="type" value="{{ value }}" {{ 'checked' if loop.first }}><span>{{ title }}</span></label>
+        {% endfor %}
+      </div>
+      <label>金额<input name="amount" type="number" inputmode="decimal" min="0.01" max="100000000000" step="0.01" placeholder="0.00" required></label>
+      <div class="form-row">
+        <label>分类<select name="category_id" id="{{ field_id('CategorySelect') }}"></select></label>
+        <label><span data-account-title>账户</span><select name="account_id" id="{{ field_id('AccountSelect') }}" required></select></label>
+        <label hidden>转入账户<select name="to_account_id" id="{{ field_id('ToAccountSelect') }}" disabled></select></label>
+      </div>
+      <div class="form-row">
+        <label>成员<select name="member_id" id="{{ field_id('MemberSelect') }}" required></select></label>
+        <label>日期<input name="occurred_on" id="{{ field_id('DateInput') }}" type="date" required></label>
+      </div>
+      <label>备注<input name="note" maxlength="4000" placeholder="例如：晚餐、水电费、工资"></label>
+      <button class="primary-btn" type="submit">保存记录</button>
+    </form>
+  </section>
+</div>
+<p class="panel glass narrow" data-readonly hidden>当前账号只能查看流水，请联系家庭管理员开通记账权限。</p>

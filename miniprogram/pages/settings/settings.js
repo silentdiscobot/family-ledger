@@ -1,6 +1,11 @@
 const app = getApp();
 const { request } = require("../../utils/api");
 
+function localMonth() {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+}
+
 function money(value) {
   return `¥${Number(value || 0).toFixed(2)}`;
 }
@@ -34,7 +39,7 @@ Page({
     this.setData({ [event.currentTarget.dataset.field]: event.detail.value });
   },
   async load() {
-    const data = await request(`/api/bootstrap?month=${new Date().toISOString().slice(0, 7)}`);
+    const data = await request(`/api/bootstrap?month=${localMonth()}`);
     const budget = data.budgets.find((item) => item.category_id === null);
     this.setData({
       accounts: data.accounts.map((item) => ({ ...item, balanceText: money(item.balance) })),
@@ -46,7 +51,7 @@ Page({
     });
   },
   async saveBudget() {
-    await request("/api/budgets", { method: "POST", data: { month: new Date().toISOString().slice(0, 7), amount: this.data.budgetAmount } });
+    await request("/api/budgets", { method: "POST", data: { month: localMonth(), amount: this.data.budgetAmount } });
     wx.showToast({ title: "已保存" });
     this.load();
   },

@@ -1,0 +1,52 @@
+<div class="exchange">
+  <article class="flow-card" data-import-panel>
+    <div class="flow-heading">
+      <h2>导入流水</h2>
+      <a href="/api/import/template.xlsx" download>下载 Excel 模板</a>
+    </div>
+    <form id="{{ 'mImportForm' if mobile else 'importForm' }}" enctype="multipart/form-data">
+      <div class="import-source">
+        <label class="file-drop">
+          <input type="file" name="file" accept=".csv,.xlsx" aria-label="选择流水文件">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/></svg>
+          <strong data-filename>选择文件<span class="drag-label">或拖到这里</span></strong>
+          <small>CSV 或 Excel (.xlsx) · 16 MB 以内</small>
+        </label>
+        <textarea name="csv" aria-label="CSV 文本" rows="5" placeholder="日期,类型,金额,分类,账户,成员,备注,转入账户" hidden></textarea>
+        <button class="flow-link" data-toggle-source type="button">改用粘贴 CSV 文本</button>
+      </div>
+      <p class="flow-hint">账户、分类和成员请使用账本中的名称。Excel 仅读取第一张工作表，金额填写正数。</p>
+      <div data-preview hidden>
+        <strong></strong>
+        <dl>
+          <dt>收入</dt><dd data-total="income"></dd>
+          <dt>支出</dt><dd data-total="expense"></dd>
+          <dt>转账</dt><dd data-total="transfer"></dd>
+        </dl>
+        <p class="flow-hint">确认后将新增流水并更新余额。重复导入会重复记账。</p>
+        <button class="flow-link" type="button" data-cancel>返回修改</button>
+      </div>
+      <p class="flow-feedback" role="status" hidden></p>
+      <button type="submit" class="flow-action">预览导入</button>
+    </form>
+  </article>
+  <article class="flow-card">
+    <div class="flow-heading"><h2>导出流水</h2></div>
+    <form data-export>
+      <div class="export-range">
+        <label>导出范围<select name="scope"><option value="all">全部流水</option><option value="month">按月导出</option></select></label>
+        <label hidden>月份<input name="month" type="month" disabled required></label>
+      </div>
+      <fieldset class="file-types">
+        <legend>文件格式</legend>
+        {% for ext, label, icon, hint in [('xlsx','Excel','X','筛选与计算'), ('pdf','PDF','P','阅读与打印'), ('docx','Word','W','编辑与排版'), ('csv','CSV','C','UTF-8 编码')] %}
+        <label>
+          <input type="radio" name="extension" value="{{ ext }}" {{ 'checked' if loop.first }}>
+          <span><b aria-hidden="true">{{ icon }}</b><strong>{{ label }}</strong><small>{{ hint }}</small></span>
+        </label>
+        {% endfor %}
+      </fieldset>
+      <button class="flow-action" type="submit">下载 Excel</button>
+    </form>
+  </article>
+</div>

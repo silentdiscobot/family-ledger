@@ -2,6 +2,7 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>超级管理员登录 - 家庭记账</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
@@ -24,8 +25,13 @@
           <div class="alert">{{ error }}</div>
         {% endif %}
         <form class="login-form" method="post">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           <label>管理员账号<input name="username" autocomplete="username" value="admin" required></label>
           <label>密码<input name="password" type="password" autocomplete="current-password" placeholder="超级管理员密码" required></label>
+          {% if change %}
+          <label>新密码<input name="new_password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+          <label>确认新密码<input name="confirm_password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+          {% endif %}
           <label>验证码</label>
           <div class="captcha-row">
             <input name="captcha" autocomplete="off" placeholder="输入右侧验证码" required>
@@ -37,11 +43,6 @@
         </form>
       </section>
     </main>
-    <script>
-      const image = document.querySelector("#captchaImage");
-      document.querySelector(".captcha-btn").addEventListener("click", () => {
-        image.src = "/captcha.svg?t=" + Date.now();
-      });
-    </script>
+    <script src="/static/login.js"></script>
   </body>
 </html>

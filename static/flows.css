@@ -1,0 +1,181 @@
+/* Shared entry and file controls, scoped to the two workflows. */
+html[data-page="import-export"] .month-picker,
+.compose[hidden], .compose [hidden], [data-readonly][hidden],
+.flow-card[hidden], .flow-card [hidden] { display: none !important; }
+.flow-page main { min-width: 0; grid-template-columns: minmax(0,1fr); }
+html[data-page="import-export"] .topbar { width: 100%; max-width: 1040px; margin: 0 auto; }
+.flow-page #pageTitle { font-size: 36px; }
+.flow-page .sidebar-foot { margin-top: auto; }
+.flow-page .sidebar nav { margin-bottom: 16px; }
+@media (min-width: 900px) and (max-width: 1180px) {
+  .flow-page .app-shell { grid-template-columns: 204px minmax(0,1fr); gap: 18px; }
+  .flow-page .sidebar { position: sticky; height: calc(100vh - 48px); padding: 16px; }
+  .flow-page .sidebar nav { grid-template-columns: 1fr; }
+}
+@media (max-height: 810px) and (min-width: 900px) {
+  .flow-page .sidebar nav { gap: 3px; margin-top: 15px; }
+  .flow-page .sidebar nav a { padding-block: 7px; }
+  .flow-page .topbar { padding-top: 0; }
+  .flow-page main { gap: 16px; }
+}
+@media (max-width: 899px) {
+  .flow-page .app-shell { grid-template-columns: minmax(0,1fr); align-content: start; gap: 14px; }
+  .flow-page .sidebar { padding: 12px; border-radius: 18px; }
+  .flow-page .sidebar nav {
+    display: flex; gap: 2px; white-space: nowrap; margin: 10px 0 0; font-size: 14px; scrollbar-width: thin;
+  }
+  .flow-page .sidebar-foot {
+    position: absolute; top: 14px; right: 12px; padding: 0; display: block;
+  }
+  .flow-page .sidebar-foot :is(strong,span),
+  .flow-page #pageKicker { display: none; }
+  .flow-page .logout-form { margin: 0; }
+  .flow-page #pageTitle { font-size: 28px; }
+  .flow-page .topbar { padding: 0; }
+  .flow-page main { gap: 12px; }
+}
+.flow-card {
+  --ink: #173956;
+  --accent: #0876ac;
+  --border: #d6e6ef;
+  --pad: clamp(20px, 2.5vw, 32px);
+  width: 100%;
+  min-width: 0;
+  margin: 0 auto;
+  padding: var(--pad);
+  border: 1px solid rgba(255,255,255,.92);
+  border-radius: 24px;
+  background: rgba(255,255,255,.91);
+  color: var(--ink);
+  box-shadow: 0 20px 52px rgba(35,111,162,.12);
+}
+.flow-card :is(form, label) { display: grid; min-width: 0; gap: 7px; }
+.flow-card form { gap: 19px; grid-template-columns: minmax(0,1fr); }
+.flow-card :is(label, legend) { font-weight: 600; color: #4b6681; font-size: 14px; }
+.flow-card :is(input, select, textarea) {
+  min-width: 0; width: 100%; min-height: 44px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: 11px;
+  color: var(--ink); background: #fff; font-size: 15px; font-weight: 500;
+}
+.flow-card textarea { padding: 12px; resize: vertical; line-height: 1.65; }
+.flow-card :is(input, textarea)::placeholder { color: #869bae; font-weight: 400; }
+.flow-card :is(input, textarea, select):focus { outline: 0; border-color: #57aad2; box-shadow: 0 0 0 3px #e0f4ff; }
+.flow-card svg {
+  width: 19px; height: 19px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.flow-card button { border: 0; background: none; color: var(--accent); padding: 0; cursor: pointer; }
+.flow-card button.flow-action {
+  min-height: 47px; border-radius: 12px; background: linear-gradient(115deg, #087ab9, #008b9c);
+  color: white; font-size: 16px; font-weight: 650; box-shadow: 0 6px 13px #0876ac20;
+}
+.flow-action:hover { filter: brightness(.94); }
+.flow-card button:disabled { opacity: .55; cursor: progress; }
+/* Both entry methods stay visible. Use the original form and panel styles. */
+.compose .entry-method h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+.compose .entry-method h2::before {
+  content: "";
+  width: 4px;
+  height: 1em;
+  border-radius: 4px;
+  background: #1ba9ec;
+}
+.compose .entry-method + .entry-method h2::before { background: #14ab96; }
+.compose.narrow .entry-method + .entry-method {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.compose #textEntryHint { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.compose .text-entry-form button { min-height: 68px; }
+.compose .segmented { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.compose .segmented label { position: relative; cursor: pointer; }
+.compose .segmented input {
+  display: block;
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.compose .segmented input:focus-visible + span { outline: 2px solid #0876ac; }
+.compose .stack-form #textEntryHint { margin: 0; color: var(--muted); }
+.compose .stack-form .form-row { display: grid; gap: 10px; }
+.compose .stack-form > label, .compose .stack-form .form-row label {
+  display: grid;
+  grid-template-columns: 4em minmax(0,1fr);
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.compose :is(input,select,textarea,label) { min-width: 0; }
+@media (max-width: 760px) {
+  .compose .text-entry-form button { min-height: 44px; }
+}
+
+.file-types, .export-range { display: grid; gap: 16px 20px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.file-types label { position: relative; cursor: pointer; }
+.flow-card input[type="radio"] { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; height: 100%; min-height: 0; }
+.flow-card input[type="radio"]:focus-visible + span { outline: 2px solid var(--accent); }
+.flow-hint, .flow-feedback { color: #58728c; line-height: 1.65; font-size: 13px; margin: 0; overflow-wrap: anywhere; }
+.flow-feedback { color: #087c67; }
+.flow-feedback.error { color: #b43641; }
+.exchange {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,344px),1fr));
+  width: 100%; gap: 20px; margin: 0 auto; max-width: 1040px;
+}
+.exchange article { display: flex; flex-direction: column; }
+.exchange form { display: flex; flex-direction: column; flex: 1; }
+.exchange .flow-action { margin-top: auto; }
+.flow-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 22px; }
+.flow-heading h2 { margin: 0; font-size: 21px; }
+.flow-heading a, .flow-card .flow-link { color: var(--accent); text-decoration: none; font-size: 14px; font-weight: 550; }
+.flow-link:hover, .flow-heading a:hover { text-decoration: underline; }
+.flow-card .file-drop {
+  position: relative; place-items: center; align-content: center; gap: 10px;
+  border: 1.5px dashed #8dc2df; border-radius: 14px; padding: 18px; text-align: center;
+  min-height: 180px; color: var(--accent); background: #f4fbff; overflow-wrap: anywhere;
+}
+.file-drop strong { max-width: 100%; font-size: 16px; }
+.file-drop svg { width: 32px; height: 32px; margin-bottom: 4px; }
+.file-drop input { position: absolute; inset: 0; height: 100%; opacity: 0; cursor: pointer; }
+.file-drop:is(:focus-within,:hover,.dragging) { background: #e7f7ff; border-color: var(--accent); }
+.import-source .flow-link, [data-preview] .flow-link { margin-top: 12px; }
+.flow-card small { font-size: 12px; color: #5d758c; font-weight: 400; }
+[data-preview] dl { display: grid; gap: 10px; grid-template-columns: auto 1fr; font-size: 15px; }
+[data-preview] dd { text-align: right; font-variant-numeric: tabular-nums; }
+.export-range:has([hidden]) { grid-template-columns: 1fr; }
+.file-types { margin: 0; padding: 0; min-width: 0; gap: 11px; border: 0; }
+.file-types legend { padding: 0 0 8px; }
+.file-types span {
+  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 3px 10px;
+  border-radius: 12px; border: 1px solid var(--border); padding: 13px; color: var(--ink);
+}
+.file-types b {
+  grid-row: span 2; display: grid; place-items: center; width: 30px; height: 36px;
+  font-size: 17px; border-radius: 5px 10px 5px 5px; background: #16815d; color: white;
+}
+.file-types [value="pdf"] + span b { background: #cc4c4c; }
+.file-types [value="docx"] + span b { background: #3677c8; }
+.file-types [value="csv"] + span b { background: #57788f; }
+.file-types :checked + span { background: #eff9ff; border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+@media (pointer:coarse) { .drag-label { display: none; } }
+@media (max-width: 600px) {
+  .flow-card { --pad: 16px; border-radius: 19px; }
+  .export-range { gap: 13px 10px; }
+  .flow-card form { gap: 15px; }
+  .flow-card :is(select, input) { padding: 0 7px; font-size: 14px; }
+  .flow-heading { margin-bottom: 16px; }
+  .file-types span { padding: 11px 7px; gap: 3px 7px; }
+  .file-types b { width: 25px; height: 32px; }
+  .flow-card .file-drop { min-height: 136px; }
+  .exchange { gap: 14px; }
+}

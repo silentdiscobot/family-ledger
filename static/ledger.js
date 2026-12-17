@@ -1,0 +1,284 @@
+// Shared by the desktop, mobile and administrator pages.
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content,
+    },
+  });
+  if (response.status === 401) {
+    location.replace(location.pathname === "/admin" ? "/adminlogin" : "/login");
+    throw new Error("请重新登录");
+  }
+  const body = await response.json().catch(() => null);
+  if (!response.ok || body === null) throw new Error(body?.error || "请求失败，请稍后重试");
+  return body;
+}
+
+function esc(value) {
+  const el = document.createElement("span");
+  el.textContent = String(value ?? "");
+  return el.innerHTML.replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
+function safeColor(value) {
+  return /^#[0-9a-f]{6}$/i.test(value) ? value : "#38bdf8";
+}
+
+function localDay() {
+  const d = new Date();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, "0")).join("-");
+}
+
+function recordParams(form, month) {
+  const params = new URLSearchParams();
+  for (const [key, value] of new FormData(form)) {
+    if (value) params.set(key, value);
+  }
+  if (!params.has("start") && !params.has("end")) {
+    const [year, number] = month.split("-").map(Number);
+    params.set("start", month + "-01");
+    params.set("end", month + "-" + new Date(year, number, 0).getDate());
+  }
+  return "?" + params.toString();
+}
+
+function expenseShares(totals) {
+  const rows = totals.filter(item => item.type === "expense" && item.total > 0);
+  if (rows.length <= 6) return rows;
+  const rest = rows.slice(6).reduce((sum, row) => sum + row.total, 0);
+  return [...rows.slice(0, 6), { category: "其他分类", color: "#94a3b8", total: rest }];
+}
+
+function syncTransfer(form) {
+  const fields = form.elements;
+  const target = fields.namedItem("to_account_id");
+  const source = fields.namedItem("account_id").value;
+  target.disabled = fields.namedItem("type").value !== "transfer";
+  for (const option of target.options) option.disabled = option.value === source;
+  if (!target.value || target.value === source) {
+    target.value = Array.from(target.options).find(option => !option.disabled)?.value || "";
+  }
+  target.required = !target.disabled;
+}
+
+function bindTransfer(form) {
+  form.elements.namedItem("account_id").addEventListener("change", () => syncTransfer(form));
+}
+
+// Refreshing after a text entry must not overwrite an unfinished manual entry.
+function entryOptions(select, items, defaultId) {
+  const previous = select.value;
+  select.innerHTML = optionList(items);
+  const preferred = Array.from(select.options).find(option => option.value === String(defaultId));
+  if (preferred) preferred.defaultSelected = true;
+  if (items.some(item => String(item.id) === previous)) select.value = previous;
+}
+
+function updateEntryKind(form) {
+  const type = form.elements.type.value;
+  const transfer = type === "transfer";
+  const category = form.elements.category_id;
+  entryOptions(category, transfer ? [] : typedCategories(type));
+  category.disabled = transfer;
+  category.closest("label").hidden = transfer;
+  form.elements.to_account_id.closest("label").hidden = !transfer;
+  form.querySelector("[data-account-title]").textContent = transfer ? "转出账户" : "账户";
+  syncTransfer(form);
+}
+
+function renderEntry(state) {
+  const form = document.querySelector('[data-entry="manual"]');
+  const fields = form.elements;
+  entryOptions(fields.account_id, state.accounts);
+  entryOptions(fields.to_account_id, state.accounts);
+  entryOptions(fields.member_id, state.members, state.currentUser?.member_id);
+  fields.occurred_on.value ||= localDay();
+  updateEntryKind(form);
+}
+
+function bindEntry(refresh, notify) {
+  const manual = document.querySelector('[data-entry="manual"]');
+  const textForm = document.querySelector('[data-entry="text"]');
+  manual.querySelectorAll("[name=type]").forEach(radio => radio.addEventListener("change", () => updateEntryKind(manual)));
+  bindTransfer(manual);
+  for (const form of [manual, textForm]) {
+    const isText = form === textForm;
+    const button = form.querySelector("[type=submit]");
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        const path = isText ? "/api/text-transactions" : "/api/transactions";
+        const data = Object.fromEntries(new FormData(form));
+        const result = await api(path, { method: "POST", body: JSON.stringify(data) });
+        form.reset();
+        if (isText) {
+          document.querySelector("#textEntryHint").textContent =
+            "已保存 " + [result.account, result.category, result.note, "¥" + Number(result.amount).toFixed(2)].filter(Boolean).join(" · ");
+        } else {
+          manual.elements.occurred_on.value = localDay();
+          updateEntryKind(manual);
+        }
+        notify("已保存这笔记录");
+        await refresh().catch(() => notify("已保存，请刷新页面查看"));
+      } catch (error) {
+        notify(error.message === "missing amount" ? "请在文字中写明金额" : error.message);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+}
+
+function bindImport(form, refresh, notify) {
+  const upload = form.elements.file;
+  const paste = form.elements.csv;
+  const drop = form.querySelector(".file-drop");
+  const name = form.querySelector("[data-filename]");
+  const toggle = form.querySelector("[data-toggle-source]");
+  const preview = form.querySelector("[data-preview]");
+  const feedback = form.querySelector(".flow-feedback");
+  const button = form.querySelector("[type=submit]");
+  const cancel = form.querySelector("[data-cancel]");
+  let pending = null;
+
+  function showSource() {
+    pending = null;
+    preview.hidden = true;
+    feedback.hidden = true;
+    form.querySelector(".import-source").hidden = false;
+    form.querySelector(".flow-hint").hidden = false;
+    button.textContent = "预览导入";
+  }
+  function message(text, error = false) {
+    feedback.hidden = false;
+    feedback.textContent = text;
+    feedback.classList.toggle("error", error);
+  }
+  function selectFile() {
+    name.textContent = upload.files[0]?.name || "选择流水文件";
+    feedback.hidden = true;
+  }
+  upload.addEventListener("change", selectFile);
+  drop.addEventListener("dragover", event => {
+    event.preventDefault();
+    drop.classList.add("dragging");
+  });
+  drop.addEventListener("dragleave", () => drop.classList.remove("dragging"));
+  drop.addEventListener("drop", event => {
+    event.preventDefault();
+    drop.classList.remove("dragging");
+    if (button.disabled) return;
+    if (event.dataTransfer.files.length !== 1) return message("每次请选择一个文件", true);
+    upload.files = event.dataTransfer.files;
+    selectFile();
+  });
+  toggle.addEventListener("click", () => {
+    paste.hidden = !paste.hidden;
+    drop.hidden = !paste.hidden;
+    toggle.textContent = paste.hidden ? "改用粘贴 CSV 文本" : "改用上传文件";
+    feedback.hidden = true;
+    if (!paste.hidden) paste.focus();
+  });
+  cancel.addEventListener("click", showSource);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const checking = pending === null;
+    let body = pending;
+    if (checking && paste.hidden) {
+      const file = upload.files[0];
+      if (!file) return message("请先选择文件", true);
+      if (file.size >= 16 * 1024 * 1024) return message("请将文件拆分为 16 MB 以内", true);
+      body = new FormData();
+      body.append("file", file);
+    } else if (checking) {
+      if (!paste.value.trim()) return message("请先粘贴 CSV 内容", true);
+      body = JSON.stringify({ csv: paste.value });
+    }
+    button.disabled = cancel.disabled = toggle.disabled = upload.disabled = paste.disabled = true;
+    button.textContent = checking ? "正在核对…" : "正在导入…";
+    feedback.hidden = true;
+    try {
+      const result = await api("/api/import/transactions" + (checking ? "?preview=1" : ""), { method: "POST", body });
+      if (checking) {
+        pending = body;
+        form.querySelector(".import-source").hidden = true;
+        form.querySelector(".flow-hint").hidden = true;
+        preview.hidden = false;
+        preview.querySelector("strong").textContent = "待导入 " + result.count + " 笔流水";
+        preview.querySelectorAll("[data-total]").forEach(el => {
+          el.textContent = "¥" + result.totals[el.dataset.total].toFixed(2);
+        });
+      } else {
+        form.reset();
+        selectFile();
+        showSource();
+        message("已成功导入 " + result.created + " 笔流水");
+        await refresh().catch(() => notify("已导入，请刷新页面查看"));
+      }
+    } catch (error) {
+      showSource();
+      message(error.message, true);
+    } finally {
+      button.disabled = cancel.disabled = toggle.disabled = upload.disabled = paste.disabled = false;
+      button.textContent = pending ? "确认导入" : "预览导入";
+    }
+  });
+}
+
+function bindExport(notify) {
+  const form = document.querySelector("[data-export]");
+  const button = form.querySelector("[type=submit]");
+  const fields = form.elements;
+  fields.month.value = localDay().slice(0, 7);
+  function sync() {
+    fields.month.closest("label").hidden = fields.month.disabled = fields.scope.value === "all";
+    const label = form.querySelector(":checked + span strong").textContent;
+    button.textContent = "下载 " + label;
+  }
+  form.addEventListener("change", sync);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const extension = fields.extension.value;
+    const month = fields.month.disabled ? "" : fields.month.value;
+    button.disabled = true;
+    button.textContent = "正在生成文件…";
+    try {
+      const path = "/api/export/transactions." + extension + (month ? "?month=" + encodeURIComponent(month) : "");
+      const response = await fetch(path);
+      if (response.status === 401) return location.replace("/login");
+      if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || "导出失败，请稍后重试");
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = "家庭流水-" + (month || "全部") + "." + extension;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      button.disabled = false;
+      sync();
+    }
+  });
+}
+
+function enforceRole(user) {
+  const admin = ["household_admin", "super_admin"].includes(user.role);
+  if (!admin) {
+    document.querySelectorAll("[data-delete-member], [data-delete-user], form[id$='MemberForm'], #memberForm, #memberAccountForm, #mMemberAccountForm, #householdNameForm, #mHouseholdNameForm")
+      .forEach(el => el.hidden = true);
+  }
+  document.querySelectorAll(".compose, [data-import-panel]").forEach(el => el.hidden = user.role === "viewer");
+  document.querySelectorAll("[data-readonly]").forEach(el => el.hidden = user.role !== "viewer");
+  if (user.role === "viewer") {
+    document.querySelectorAll("form[id]:not(#filterForm):not(#mFilterForm), [data-edit-menu-transaction], [data-mobile-edit-menu-transaction], [data-delete-transaction], [data-generate], [data-generate-recurring]")
+      .forEach(el => el.hidden = true);
+  }
+}

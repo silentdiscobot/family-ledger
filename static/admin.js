@@ -18,17 +18,6 @@ function toast(message) {
   window.setTimeout(() => el.classList.remove("show"), 1800);
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  if (!response.ok) {
-    throw new Error(await response.text());
-  }
-  return response.json();
-}
-
 function roleText(role) {
   return {
     super_admin: "超级管理员",
@@ -45,9 +34,9 @@ function renderHouseholdAdmins() {
       .map(
         (item) => `
           <div class="list-item managed-item">
-            <span>${item.household_name}<small>${item.display_name} · ${item.username}</small></span>
-            <strong>${roleText(item.role)}</strong>
-            <button class="danger-btn" data-delete-household="${item.household_id}">删除</button>
+            <span>${esc(item.household_name)}<small>${esc(item.display_name)} · ${esc(item.username)}</small></span>
+            <strong>${esc(roleText(item.role))}</strong>
+            <button class="danger-btn" data-toggle-user="${item.id}" data-enabled="${item.enabled}">${item.enabled ? "停用账号" : "恢复账号"}</button>
           </div>
         `,
       )
@@ -75,7 +64,7 @@ $("#householdForm").addEventListener("submit", async (event) => {
     const message = error.message.includes("username exists")
       ? "用户名已存在"
       : error.message.includes("password too short")
-        ? "密码至少需要 6 位"
+        ? "密码至少需要 12 位"
         : error.message.includes("display name must be chinese")
           ? "用户名称必须是 2-12 个中文字符"
           : error.message.includes("username must be english")
@@ -88,15 +77,19 @@ $("#householdForm").addEventListener("submit", async (event) => {
 });
 
 document.addEventListener("click", async (event) => {
-  const button = event.target.closest("[data-delete-household]");
+  const button = event.target.closest("[data-toggle-user]");
   if (!button) return;
+  const enabled = button.dataset.enabled === "0";
+  if (!window.confirm(enabled ? "恢复该管理员的登录权限？" : "停用该管理员并结束其登录会话？所有账本数据都会保留。")) return;
   try {
-    await api(`/api/households/${button.dataset.deleteHousehold}`, { method: "DELETE" });
-    toast("家庭管理员账号已删除");
+    await api("/api/admin/accounts/" + button.dataset.toggleUser, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    });
+    toast(enabled ? "账号已恢复" : "账号已停用");
     await load();
   } catch (error) {
-    const message = error.message.includes("protected household") ? "不能删除默认家庭或当前家庭" : "删除失败";
-    toast(message);
+    toast(error.message);
   }
 });
 
