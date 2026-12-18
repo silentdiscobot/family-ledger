@@ -1,0 +1,21 @@
+<div class="exchange">
+  <article class="flow-card">
+    <div class="flow-heading"><h2>导出流水</h2></div>
+    <form data-export>
+      <div class="export-range">
+        <label>导出范围<select name="scope"><option value="all">全部流水</option><option value="month">按月导出</option></select></label>
+        <label hidden>月份<input name="month" type="month" disabled required></label>
+      </div>
+      <fieldset class="file-types">
+        <legend>文件格式</legend>
+        {% for ext, label, icon, hint in [('xlsx','Excel','X','筛选与计算'), ('pdf','PDF','P','阅读与打印'), ('docx','Word','W','编辑与排版'), ('csv','CSV','C','UTF-8 编码')] %}
+        <label>
+          <input type="radio" name="extension" value="{{ ext }}" {{ 'checked' if loop.first }}>
+          <span><b aria-hidden="true">{{ icon }}</b><strong>{{ label }}</strong><small>{{ hint }}</small></span>
+        </label>
+        {% endfor %}
+      </fieldset>
+      <button class="flow-action" type="submit">下载 Excel</button>
+    </form>
+  </article>
+</div>

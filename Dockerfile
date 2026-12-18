@@ -1,0 +1,28 @@
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TZ=Asia/Shanghai \
+    LEDGER_DB_PATH=/data/family_ledger.db \
+    FLASK_DEBUG=0
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tzdata fonts-wqy-zenhei \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --user-group --create-home ledger \
+    && mkdir -p /data \
+    && chown ledger:ledger /data
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt gunicorn==23.0.0
+
+COPY app.py ledger_files.py ledger_reports.py ./
+COPY templates/ templates/
+COPY static/ static/
+
+USER ledger
+EXPOSE 5050
+
+CMD ["sh", "-c", "python -c 'from app import init_db; init_db()' && exec gunicorn --bind 0.0.0.0:5050 --workers 1 --threads 4 --timeout 120 app:app"]

@@ -5,56 +5,43 @@
     <meta name="csrf-token" content="{{ csrf_token }}">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>家庭记账手机版</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}?v=20261217">
-    <link rel="stylesheet" href="/static/flows.css?v=20261217c">
+    <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}?v=20261218">
+    <link rel="stylesheet" href="/static/flows.css?v=20261218">
+    <link rel="stylesheet" href="/static/statistics.css?v=20261217g">
+    <link rel="stylesheet" href="/static/record-filter.css?v=20261218i">
+    <link rel="stylesheet" href="/static/sky.css?v=2">
+    <link rel="stylesheet" href="/static/home.css?v=7">
   </head>
   <body>
     <main class="mobile-shell">
-      <header class="mobile-header">
-        <div>
-          <p id="mobileHousehold">家庭名称</p>
-          <h1 id="mobileTitle">统计</h1>
-        </div>
-        <form method="post" action="/logout">
-          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <button type="submit">退出</button>
-        </form>
-      </header>
+      <section class="module{{ ' active' if initial_module == 'home' }}" data-module="home">
+        {% with mobile=true %}{% include "_home.html" %}{% endwith %}
+      </section>
+      <section class="module{{ ' active' if initial_module == 'stats' }}" data-module="stats">
 
-      <section class="module active" data-module="stats">
-        <nav class="subtabs">
-          <button class="active" data-subtab="overview" type="button">总览</button>
-          <button data-subtab="records" type="button">流水</button>
-          <button data-subtab="import" type="button">导入导出</button>
-        </nav>
 
         <div class="subview active" data-subview="overview">
-          <div class="metric-grid">
-            <article><span>收入</span><strong id="mIncome">¥0</strong></article>
-            <article><span>支出</span><strong id="mExpense">¥0</strong></article>
-            <article><span>结余</span><strong id="mNet">¥0</strong></article>
-            <article><span>净资产</span><strong id="mWorth">¥0</strong></article>
-          </div>
+          {% include "_statistics_period.html" %}
+          {% with mobile=true %}{% include "_overview_card.html" %}{% endwith %}
           <article class="panel mobile-calendar-panel">
             <div class="mobile-calendar-head">
-              <h2>每日收支日历</h2>
+              <h2 data-calendar-title>每日收支日历</h2>
               <div class="mobile-calendar-legend" aria-label="金额颜色说明">
                 <span class="is-income">收入</span>
                 <span class="is-expense">支出</span>
               </div>
             </div>
-            <label class="mobile-month-picker">月份<input id="mMonthInput" type="month"></label>
             <div class="mobile-calendar" aria-label="每日收支日历">
               <div class="mobile-calendar-weekdays" aria-hidden="true">
-                <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+                <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
               </div>
               <div id="mDailyCalendar" class="mobile-calendar-days"></div>
             </div>
           </article>
           <article class="panel">
             <h2>支出比例</h2>
-            <div id="mPie" class="pie"><span>0%</span></div>
-            <div id="mLegend" class="legend"></div>
+            <div id="mPie" class="share-chart"></div>
+            <div id="mLegend" class="share-details"></div>
           </article>
           <article class="panel">
             <h2>分类支出排行</h2>
@@ -66,146 +53,25 @@
           </article>
         </div>
 
-        <div class="subview" data-subview="records">
-          <article class="panel">
-            <h2>流水筛选</h2>
-            <form id="mFilterForm" class="stack-form">
-              <input name="q" placeholder="搜索备注、分类、账户、成员">
-              <select name="type">
-                <option value="">全部类型</option>
-                <option value="expense">支出</option>
-                <option value="income">收入</option>
-                <option value="transfer">转账</option>
-              </select>
-              <select name="category_id" id="mFilterCategory"><option value="">全部分类</option></select>
-              <select name="account_id" id="mFilterAccount"><option value="">全部账户</option></select>
-              <select name="member_id" id="mFilterMember"><option value="">全部成员</option></select>
-              <input name="start" type="date">
-              <input name="end" type="date">
-              <button type="submit">筛选</button>
-            </form>
-          </article>
-          <article class="panel">
-            <h2>流水</h2>
-            <div id="mRecords" class="list"></div>
-          </article>
-        </div>
-
-        <div class="subview" data-subview="import">
-          {% with mobile=true %}{% include "_exchange.html" %}{% endwith %}
-        </div>
       </section>
 
       <section class="module" data-module="entry">
         {% with mobile=true %}{% include "_entry.html" %}{% endwith %}
+        {% with mobile=true %}{% include "_import.html" %}{% endwith %}
       </section>
 
-      <section class="module" data-module="settings">
-        <nav class="subtabs scroll-tabs">
-          <button class="active" data-subtab="budget" type="button">预算</button>
-          <button data-subtab="categories" type="button">分类</button>
-          <button data-subtab="members" type="button">成员</button>
-          <button data-subtab="recurring" type="button">周期账单</button>
-          <button data-subtab="assets" type="button">资产负债</button>
-          <button data-subtab="accounts" type="button">账户</button>
+      <section class="module" data-module="bills">
+        <h1 class="module-title">账单</h1>
+        <nav class="subtabs bill-tabs" aria-label="账单功能">
+          {% for key,label in [('records','流水明细'),('recurring','周期账单'),('assets','资产负债'),('export','导出流水')] %}
+          <button type="button" data-subtab="{{ key }}" class="{{ 'active' if loop.first }}">{{ label }}</button>
+          {% endfor %}
         </nav>
-
-        <div class="subview active" data-subview="budget">
+        <div class="subview active" data-subview="records">
+          <h2 id="records">流水明细</h2>
+          {% with mobile=true %}{% include "_record_filter.html" %}{% endwith %}
           <article class="panel">
-            <h2>本月预算</h2>
-            <div class="budget-ring-mobile">
-              <div id="mBudgetRing" class="ring-mobile"><span id="mBudgetPercent">0%</span></div>
-              <p id="mBudgetHint" class="muted">设置预算后可追踪本月支出压力。</p>
-            </div>
-            <div class="section-block list-block">
-              <h3>已创建预算</h3>
-              <div id="mBudgetList" class="list"></div>
-            </div>
-            <div class="section-block form-block">
-              <h3>更新总预算</h3>
-              <form id="mBudgetForm" class="stack-form">
-                <input name="amount" type="number" placeholder="总预算" required>
-                <button type="submit">保存预算</button>
-              </form>
-            </div>
-            <div class="section-block form-block">
-              <h3>新增或更新分类预算</h3>
-              <form id="mCategoryBudgetForm" class="stack-form">
-                <select name="category_id" id="mBudgetCategory"></select>
-                <input name="amount" type="number" placeholder="分类预算" required>
-                <button type="submit">保存分类预算</button>
-              </form>
-            </div>
-          </article>
-        </div>
-        <div class="subview" data-subview="categories">
-          <article class="panel">
-            <h2>分类</h2>
-            <div class="section-block list-block">
-              <h3>已创建分类</h3>
-              <div id="mCategoryList" class="list"></div>
-            </div>
-            <div class="section-block form-block">
-              <h3>新增分类</h3>
-              <form id="mCategoryForm" class="stack-form">
-                <input name="name" placeholder="分类名称" required>
-                <select name="type"><option value="expense">支出</option><option value="income">收入</option></select>
-                <button type="submit">添加分类</button>
-              </form>
-            </div>
-          </article>
-        </div>
-        <div class="subview" data-subview="members">
-          <article class="panel">
-            <h2>家庭设置</h2>
-            <div class="section-block form-block">
-              <h3>修改家庭名称</h3>
-              <form id="mHouseholdNameForm" class="stack-form">
-                <input name="name" id="mHouseholdNameInput" placeholder="家庭名称" required>
-                <button type="submit">保存名称</button>
-              </form>
-            </div>
-          </article>
-          <article class="panel">
-            <h2>成员</h2>
-            <div class="section-block list-block">
-              <h3>已创建成员</h3>
-              <div id="mMemberList" class="list"></div>
-            </div>
-            <div class="section-block form-block">
-              <h3>新增成员</h3>
-              <form id="mMemberForm" class="stack-form">
-                <input name="name" placeholder="成员名称" required>
-                <select name="role">
-                  <option value="成员">成员</option>
-                  <option value="管理员">管理员</option>
-                  <option value="只读">只读</option>
-                </select>
-                <button type="submit">添加成员</button>
-              </form>
-            </div>
-          </article>
-          <article class="panel">
-            <h2>成员登录账号</h2>
-            <div class="section-block list-block">
-              <h3>已创建账号</h3>
-              <div id="mUserList" class="list"></div>
-            </div>
-            <div class="section-block form-block">
-              <h3>新增登录账号</h3>
-              <form id="mMemberAccountForm" class="stack-form">
-                <select name="member_id" id="mAccountMemberSelect"></select>
-                <input name="display_name" placeholder="用户名称（中文）" required>
-                <input name="username" placeholder="登录用户名" autocomplete="off" required>
-                <input name="password" type="password" placeholder="至少 12 位密码" minlength="12" maxlength="128" required>
-                <select name="role">
-                  <option value="editor">可记账成员</option>
-                  <option value="viewer">只读成员</option>
-                  <option value="household_admin">家庭管理员</option>
-                </select>
-                <button type="submit">创建账号</button>
-              </form>
-            </div>
+            <div id="mRecords" class="list"></div>
           </article>
         </div>
         <div class="subview" data-subview="recurring">
@@ -256,36 +122,117 @@
             </div>
           </article>
         </div>
-        <div class="subview" data-subview="accounts">
-          <article class="panel">
-            <h2>账户</h2>
-            <div class="section-block list-block">
-              <h3>已创建账户</h3>
-              <div id="mAccountList" class="list"></div>
-            </div>
-            <div class="section-block form-block">
-              <h3>新增账户</h3>
-              <form id="mAccountForm" class="stack-form">
-                <input name="name" placeholder="账户名称" required>
-                <select name="type">
-                  <option value="wallet">电子钱包</option>
-                  <option value="debit">银行卡</option>
-                  <option value="credit">信用卡</option>
-                  <option value="cash">现金</option>
-                </select>
-                <input name="balance" type="number" step="0.01" placeholder="初始余额">
-                <button type="submit">添加账户</button>
-              </form>
+        <div class="subview" data-subview="export">
+        {% with mobile=true %}{% include "_export.html" %}{% endwith %}
+        </div>
+      </section>
+      <section class="module" data-module="settings">
+        <div class="subview active" data-subview="profile">
+          {% include "_profile.html" %}
+          <nav class="profile-menu" aria-label="账本管理">
+          {% for key,label in [('budget','预算管理'),('categories','收支分类'),('members','家庭与成员'),('accounts','账户管理')] %}
+            <button data-subtab="{{ key }}" type="button">{{ label }} <span aria-hidden="true">›</span></button>
+          {% endfor %}
+          </nav>
+        <form class="profile-logout" method="post" action="/logout">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button type="submit">退出登录</button>
+        </form>
+        </div>
+        <button type="button" data-profile-back hidden>‹ 返回我的</button>
+          {% macro family_dialog(key, title, form_id, action) %}
+          <dialog id="{{ key }}" class="family-dialog" aria-labelledby="{{ key }}Title">
+            <header><h2 id="{{ key }}Title">{{ title }}</h2><button type="button" data-family-close aria-label="关闭">×</button></header>
+            <form id="{{ form_id }}" class="stack-form">
+              {{ caller() }}
+              <p class="family-error" role="alert"></p>
+              <button type="submit">{{ action }}</button>
+            </form>
+          </dialog>
+          {% endmacro %}
+        {% set can_manage = session.role != 'viewer' %}
+        <div class="subview" data-subview="budget">
+          <article class="panel family-panel">
+            <header><h2>月度预算</h2>{% if can_manage %}<button type="button" data-family-open="totalBudget">设置预算</button>{% endif %}</header>
+            <label class="mobile-month-picker">预算月份<input id="mMonthInput" type="month"></label>
+            <div class="budget-ring-mobile">
+              <div id="mBudgetRing" class="ring-mobile"><span id="mBudgetPercent">0%</span></div>
+              <p id="mBudgetHint" class="muted">设置预算后可追踪本月支出压力。</p>
             </div>
           </article>
+          <article class="panel family-panel">
+            <header><h2>预算明细</h2>{% if can_manage %}<button type="button" data-family-open="categoryBudget">＋ 分类预算</button>{% endif %}</header>
+            <div id="mBudgetList"></div>
+          </article>
+          {% call family_dialog('totalBudget','设置总预算','mBudgetForm','保存预算') %}
+            <label>预算金额<input name="amount" type="number" min="0.01" step="0.01" required></label>
+          {% endcall %}
+          {% call family_dialog('categoryBudget','设置分类预算','mCategoryBudgetForm','保存分类预算') %}
+            <label>支出分类<select name="category_id" id="mBudgetCategory" required></select></label>
+            <label>预算金额<input name="amount" type="number" min="0.01" step="0.01" required></label>
+          {% endcall %}
+        </div>
+        <div class="subview" data-subview="categories">
+          <article class="panel family-panel">
+            <header><h2>收支分类</h2>{% if can_manage %}<button type="button" data-family-open="addCategory">＋ 新增分类</button>{% endif %}</header>
+            <div id="mCategoryList"></div>
+          </article>
+          {% call family_dialog('addCategory','新增收支分类','mCategoryForm','添加分类') %}
+            <label>分类名称<input name="name" required></label>
+            <label>分类类型<select name="type"><option value="expense">支出</option><option value="income">收入</option></select></label>
+          {% endcall %}
+        </div>
+        <div class="subview family-management" data-subview="members">
+          {% set manage_family = session.role in ('household_admin','super_admin') %}
+          <header class="family-cover">
+            <div><small>我的家庭</small><h1 data-family-name>加载中…</h1><p id="familyMemberCount"></p></div>
+            {% if manage_family %}<button type="button" data-family-open="renameFamily">修改名称</button>{% endif %}
+          </header>
+          <article class="panel family-panel">
+            <header><h2>家庭成员</h2>{% if manage_family %}<button type="button" data-family-open="addMember">＋ 添加成员</button>{% endif %}</header>
+            <div id="mMemberList"></div>
+          </article>
+          <article class="panel family-panel" {% if not manage_family %}hidden{% endif %}>
+            <header><h2>登录账号</h2><button type="button" data-family-open="addLogin">＋ 创建账号</button></header>
+            <div id="mUserList"></div>
+          </article>
+
+          {% call family_dialog('renameFamily','修改家庭名称','mHouseholdNameForm','保存名称') %}
+            <label>家庭名称<input name="name" id="mHouseholdNameInput" required></label>
+          {% endcall %}
+          {% call family_dialog('addMember','添加家庭成员','mMemberForm','添加成员') %}
+            <label>成员名称<input name="name" required></label>
+            <label>成员角色<select name="role"><option>成员</option><option>管理员</option><option>只读</option></select></label>
+          {% endcall %}
+          {% call family_dialog('addLogin','创建登录账号','mMemberAccountForm','创建账号') %}
+            <label>关联成员<select name="member_id" id="mAccountMemberSelect" required></select></label>
+            <label>显示名称<input name="display_name" placeholder="2 至 12 个汉字" pattern="[一-鿿]{2,12}" required></label>
+            <label>登录用户名<input name="username" placeholder="3 至 24 个英文字母" pattern="[A-Za-z]{3,24}" autocomplete="off" required></label>
+            <label>密码<input name="password" type="password" placeholder="至少 12 位" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+            <label>账号权限<select name="role"><option value="editor">可记账成员</option><option value="viewer">只读成员</option><option value="household_admin">家庭管理员</option></select></label>
+          {% endcall %}
+        </div>
+        <div class="subview" data-subview="accounts">
+          <article class="family-cover"><div><small>账户总余额</small><h1 id="accountBalanceTotal">¥0.00</h1><p id="accountCount"></p></div></article>
+          <article class="panel family-panel">
+            <header><h2>账户明细</h2>{% if can_manage %}<button type="button" data-family-open="addAccount">＋ 添加账户</button>{% endif %}</header>
+            <div id="mAccountList"></div>
+          </article>
+          {% call family_dialog('addAccount','新增账户','mAccountForm','添加账户') %}
+            <label>账户名称<input name="name" required></label>
+            <label>账户类型<select name="type"><option value="wallet">电子钱包</option><option value="debit">银行卡</option><option value="credit">信用卡</option><option value="cash">现金</option></select></label>
+            <label>初始余额<input name="balance" type="number" step="0.01" placeholder="0.00"></label>
+          {% endcall %}
         </div>
       </section>
     </main>
 
-    <nav class="bottom-tabs">
-      <button class="active" data-module-target="stats" type="button">统计</button>
+    <nav class="bottom-tabs" aria-label="账本主菜单">
+      <button class="{{ 'active' if initial_module == 'home' }}" data-module-target="home" type="button">首页</button>
+      <button class="{{ 'active' if initial_module == 'stats' }}" data-module-target="stats" type="button">统计</button>
       <button data-module-target="entry" type="button">记一笔</button>
-      <button data-module-target="settings" type="button">设置</button>
+      <button data-module-target="bills" type="button">账单</button>
+      <button data-module-target="settings" type="button">我的</button>
     </nav>
     <dialog id="mDayRecordsDialog" class="mobile-records-dialog">
       <div class="mobile-dialog-head">
@@ -327,7 +274,8 @@
       </section>
     </dialog>
     <div id="mobileToast" class="mobile-toast"></div>
-    <script src="/static/ledger.js?v=20261217c"></script>
-    <script src="{{ url_for('static', filename='mobile.js') }}?v=20261217b"></script>
+    <script src="/static/ledger.js?v=20261217g"></script>
+    <script src="/static/statistics.js?v=20261217g"></script>
+    <script src="{{ url_for('static', filename='mobile.js') }}?v=20261218m"></script>
   </body>
 </html>

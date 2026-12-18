@@ -1,3 +1,26 @@
+async function api(path, options = {}) {
+  const response = await fetch(path, {
+    ...options,
+    headers: {
+      ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      "X-CSRF-Token": document.querySelector('meta[name="csrf-token"]').content,
+    },
+  });
+  if (response.status === 401) {
+    location.replace("/adminlogin");
+    throw new Error("请重新登录");
+  }
+  const body = await response.json().catch(() => null);
+  if (!response.ok || body === null) throw new Error(body?.error || "请求失败，请稍后重试");
+  return body;
+}
+
+function esc(value) {
+  const el = document.createElement("span");
+  el.textContent = String(value ?? "");
+  return el.innerHTML.replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
 const state = {
   householdAdmins: [],
   currentUser: null,

@@ -1,0 +1,5 @@
+<article class="profile-card" aria-label="用户信息">
+  <span class="profile-avatar" aria-hidden="true">{{ session.display_name[:1] }}</span>
+  <div><strong>{{ session.display_name }}</strong><small>用户名 · {{ session.username }}</small></div>
+  <dl><div><dt>家庭名称</dt><dd data-family-name>加载中…</dd></div><div><dt>身份</dt><dd>{{ {'viewer':'只读成员','editor':'记账成员','household_admin':'家庭管理员'}.get(session.role,'家庭成员') }}</dd></div></dl>
+</article>

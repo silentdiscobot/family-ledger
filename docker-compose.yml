@@ -1,0 +1,24 @@
+services:
+  ledger:
+    build: .
+    image: family-ledger:2.0
+    restart: unless-stopped
+    ports:
+      - "${LEDGER_PORT:-5050}:5050"
+    environment:
+      TZ: Asia/Shanghai
+      LEDGER_SECRET_KEY: "${LEDGER_SECRET_KEY:-}"
+      LEDGER_ADMIN_PASSWORD: "${LEDGER_ADMIN_PASSWORD:-}"
+      LEDGER_HTTPS: "${LEDGER_HTTPS:-0}"
+      LEDGER_DB_PATH: /data/family_ledger.db
+    volumes:
+      - ledger-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5050/login', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  ledger-data:

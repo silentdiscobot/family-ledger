@@ -1,0 +1,28 @@
+<section class="overview-card" aria-label="收支概览">
+  <div class="overview-cover">
+    <div class="overview-total">
+      <span data-metric="支出">{{ '时段支出' if mobile else '本月支出' }}</span>
+      <strong id="{{ 'mExpense' if mobile else 'expenseValue' }}">¥0</strong>
+    </div>
+    <div class="overview-mascot" aria-hidden="true">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="/static/ledger-panda.png">
+        <img src="/static/ledger-panda.gif" width="248" height="244" alt="">
+      </picture>
+    </div>
+  </div>
+  <dl class="overview-details">
+    <div>
+      <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h18v10H3zM4 10V7l13-3 1 6m-1 5h1"/></svg><span data-metric="收入">收入</span></dt>
+      <dd id="{{ 'mIncome' if mobile else 'incomeValue' }}">¥0</dd>
+    </div>
+    <div>
+      <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h16m-5-12 5 4-5 4m-6 0-5 4 5 4"/></svg><span data-metric="结余">结余</span></dt>
+      <dd id="{{ 'mNet' if mobile else 'netValue' }}">¥0</dd>
+    </div>
+    <div>
+      <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-6 9 6H3zm2 10h14M7 13v4m5-4v4m5-4v4"/></svg><span title="按当前资产负债和流水回推">期末净资产（估）</span></dt>
+      <dd id="{{ 'mWorth' if mobile else 'worthValue' }}">¥0</dd>
+    </div>
+  </dl>
+</section>

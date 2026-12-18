@@ -1,0 +1,30 @@
+<div class="home-scene">
+  <div class="home-intro">
+    <time class="home-date" datetime="{{ home_day.isoformat() }}">{{ home_day.month }} 月 {{ home_day.day }} 日 · 星期{{ '一二三四五六日'[home_day.weekday()] }}</time>
+    <h1 class="home-headline"><em data-family-name>家庭名称</em><br>家庭账本</h1>
+  </div>
+  <div class="home-cta">
+    {% if session.get('role') == 'viewer' %}
+      <button type="button" class="home-primary" data-home-target="stats">查看收支 <span aria-hidden="true">→</span></button>
+    {% else %}
+      <button type="button" class="home-primary" data-home-target="entry">记一笔 <span aria-hidden="true">＋</span></button>
+    {% endif %}
+  </div>
+  <div class="home-stage" aria-hidden="true">
+    <div class="home-orbit"></div>
+    <picture><source media="(prefers-reduced-motion: reduce)" srcset="/static/home-rabbit-still.png"><img id="homeRabbit" src="/static/home-rabbit-1.gif" width="640" height="360" alt=""></picture>
+  </div>
+  <div class="home-carousel-indicators" aria-hidden="true">
+    {% for i in range(1,5) %}<i class="{{ 'is-current' if loop.first }}"></i>{% endfor %}
+  </div>
+  <div class="home-actions">
+    <div class="home-shortcuts">
+      <button type="button" class="home-link" data-home-target="stats"><span class="home-feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19V6m0 13h16M8 15l4-5 3 3 5-7"/></svg></span>收支统计</button>
+      <button type="button" class="home-link" data-home-target="bills"><span class="home-feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 4h12v16l-3-2-3 2-3-2-3 2V4zm3 5h6m-6 4h6"/></svg></span>账单明细</button>
+    </div>
+  </div>
+  <header class="home-top">
+    <div class="home-greeting"><span class="home-avatar" aria-hidden="true">{{ session.display_name[:1] }}</span><div><strong>{{ session.display_name }}</strong><small>{{ session.username }} · {{ {'viewer':'只读成员','editor':'记账成员','household_admin':'家庭管理员'}.get(session.role,'家庭成员') }}</small></div></div>
+    <button type="button" class="home-profile-link" data-home-target="settings" aria-label="进入我的">我的 <span aria-hidden="true">›</span></button>
+  </header>
+</div>

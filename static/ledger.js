@@ -31,24 +31,182 @@ function localDay() {
   return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, "0")).join("-");
 }
 
-function recordParams(form, month) {
+function bindSheetClose(dialog) {
+  dialog.querySelector(".sheet-close").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", event => {
+    if (event.target !== dialog) return;
+    const { left, top, right, bottom } = dialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) dialog.close();
+  });
+}
+
+// Search and type are live. Keep the sheet's draft separate until confirmation.
+const recordFilters = new WeakMap();
+const recordKeys = ["category_id", "account_id", "member_id"];
+
+function recordParams(form, applied = recordFilters.get(form) || {}) {
   const params = new URLSearchParams();
   for (const [key, value] of new FormData(form)) {
-    if (value) params.set(key, value);
+    if (value.trim()) params.set(key, value.trim());
   }
-  if (!params.has("start") && !params.has("end")) {
-    const [year, number] = month.split("-").map(Number);
-    params.set("start", month + "-01");
-    params.set("end", month + "-" + new Date(year, number, 0).getDate());
+  for (const key of [...recordKeys, "start", "end"]) {
+    if (applied[key]) params.set(key, applied[key]);
+  }
+  if (!params.has("start") && !params.has("end") && applied.range !== "all") {
+    const [year, month] = localDay().split("-").map(Number);
+    const number = applied.range === "previous" ? month - 1 : month;
+    const last = new Date(year, number, 0);
+    const prefix = last.getFullYear() + "-" + String(last.getMonth() + 1).padStart(2, "0");
+    params.set("start", prefix + "-01");
+    params.set("end", prefix + "-" + last.getDate());
   }
   return "?" + params.toString();
 }
 
-function expenseShares(totals) {
-  const rows = totals.filter(item => item.type === "expense" && item.total > 0);
-  if (rows.length <= 6) return rows;
-  const rest = rows.slice(6).reduce((sum, row) => sum + row.total, 0);
-  return [...rows.slice(0, 6), { category: "其他分类", color: "#94a3b8", total: rest }];
+function showRecordCount(form, count) {
+  const range = recordFilters.get(form)?.range;
+  const label = { previous: "上月", all: "全部时间", custom: "自定义" }[range] || "本月";
+  form.querySelector(".filter-count").value = `${label} · ${count} 笔`;
+}
+
+function renderFilterChoices(form, { categories, accounts, members }) {
+  const dialog = form.parentElement.querySelector(".record-sheet");
+  for (const [key, items] of [["category_id", categories], ["account_id", accounts], ["member_id", members]]) {
+    const group = dialog.querySelector(`[data-options="${key}"]`);
+    const previous = dialog.querySelector(`input[name="${key}"]:checked`)?.value;
+    const choices = [{ id: "", name: "全部" }, ...items];
+    group.innerHTML = choices.map(item => {
+      const kind = key === "category_id" ? item.type : "";
+      const name = kind === "income" ? item.name + "（收入）" : item.name;
+      return `<label><input type="radio" name="${key}" data-kind="${esc(kind)}" value="${esc(item.id)}"
+        ${item.id === "" ? "checked" : ""}><span>${esc(name)}</span></label>`;
+    }).join("");
+    if (previous && choices.some(item => String(item.id) === previous)) {
+      dialog.querySelector("form").elements[key].value = previous;
+    }
+  }
+  form.querySelector(".filter-toggle").disabled = false;
+}
+
+function bindRecordFilter(form, applyFilters) {
+  const dialog = form.parentElement.querySelector(".record-sheet");
+  const sheet = dialog.querySelector("form");
+  const { start, end, range } = sheet.elements;
+  const tags = form.querySelector(".filter-applied");
+  const toggle = form.querySelector(".filter-toggle");
+  let timer;
+  recordFilters.set(form, {});
+  bindSheetClose(dialog);
+
+  function renderTags() {
+    const applied = recordFilters.get(form);
+    const labels = [];
+    if (applied.range === "custom") {
+      const dates = startEndLabel(applied.start, applied.end);
+      labels.push(["range", dates]);
+    } else if (applied.range === "previous" || applied.range === "all") {
+      labels.push(["range", applied.range === "previous" ? "上月" : "全部时间"]);
+    }
+    for (const key of recordKeys) {
+      if (!applied[key]) continue;
+      const input = [...sheet.querySelectorAll(`input[name="${key}"]`)].find(el => el.value === applied[key]);
+      if (input) labels.push([key, input.nextElementSibling.textContent]);
+    }
+    toggle.classList.toggle("has-filters", labels.length > 0);
+    tags.hidden = !labels.length;
+    tags.innerHTML = labels.map(([key, label]) =>
+      `<button type="button" data-remove="${key}" aria-label="移除${esc(label)}">${esc(label)} <span aria-hidden="true">×</span></button>`
+    ).join("") + '<button type="button" class="filter-clear">清空</button>';
+  }
+
+  function startEndLabel(first, last) {
+    if (!first) return "截至 " + last;
+    if (!last) return first + " 起";
+    return first === last ? first : first + " 至 " + last;
+  }
+
+  function refresh() {
+    clearTimeout(timer);
+    applyFilters().catch(error => toast(error.message));
+  }
+
+  function updateDates() {
+    const custom = range.value === "custom";
+    sheet.querySelector(".filter-dates").hidden = !custom;
+    start.disabled = end.disabled = !custom;
+    start.setCustomValidity(custom && !start.value && !end.value ? "请选择起止日期" : "");
+    end.setCustomValidity(custom && start.valueAsNumber > end.valueAsNumber ? "结束日期不能早于开始日期" : "");
+  }
+
+  toggle.addEventListener("click", () => {
+    const applied = recordFilters.get(form);
+    for (const key of recordKeys) sheet.elements[key].value = applied[key] || "";
+    range.value = applied.range || "month";
+    start.value = applied.start || "";
+    end.value = applied.end || "";
+    const type = form.elements.type.value;
+    const categories = sheet.querySelector('[data-options="category_id"]');
+    categories.closest("fieldset").hidden = type === "transfer";
+    for (const input of categories.querySelectorAll("input")) {
+      input.parentElement.hidden = !!(type && input.dataset.kind && input.dataset.kind !== type);
+    }
+    updateDates();
+    dialog.showModal();
+    sheet.querySelector(".filter-body").scrollTop = 0;
+  });
+  sheet.addEventListener("input", updateDates);
+  sheet.querySelector(".filter-reset").addEventListener("click", () => {
+    sheet.reset();
+    updateDates();
+    sheet.querySelector(".filter-body").scrollTop = 0;
+  });
+  sheet.addEventListener("submit", event => {
+    event.preventDefault();
+    recordFilters.set(form, Object.fromEntries(new FormData(sheet)));
+    dialog.close();
+    renderTags();
+    refresh();
+  });
+  tags.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const applied = recordFilters.get(form);
+    const key = button.dataset.remove;
+    if (key === "range") {
+      delete applied.range;
+      delete applied.start;
+      delete applied.end;
+    } else if (key) delete applied[key];
+    else {
+      form.reset();
+      recordFilters.set(form, {});
+    }
+    renderTags();
+    refresh();
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    refresh();
+  });
+  form.elements.q.addEventListener("compositionend", () => {
+    clearTimeout(timer);
+    timer = setTimeout(refresh, 250);
+  });
+  form.elements.q.addEventListener("input", event => {
+    clearTimeout(timer);
+    if (!event.isComposing) timer = setTimeout(refresh, 250);
+  });
+  form.addEventListener("change", event => {
+    if (event.target.name !== "type") return;
+    const type = event.target.value;
+    const applied = recordFilters.get(form);
+    const category = [...sheet.querySelectorAll('[name="category_id"]')].find(el => el.value === applied.category_id);
+    if (type && category?.dataset.kind && category.dataset.kind !== type) {
+      delete applied.category_id;
+      renderTags();
+    }
+    refresh();
+  });
 }
 
 function syncTransfer(form) {

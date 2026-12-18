@@ -1,0 +1,62 @@
+{% set prefix = 'mFilter' if mobile else 'filter' %}
+<article class="panel flow-card record-filter">
+  <form id="{{ prefix }}Form" aria-label="流水筛选" autocomplete="off">
+    <div class="filter-top">
+      <div class="filter-search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+        <input type="search" name="q" aria-label="搜索流水" placeholder="{{ '搜索流水' if mobile else '搜索备注、分类、账户或成员' }}" enterkeyhint="search">
+      </div>
+      <button type="button" class="filter-toggle" disabled aria-haspopup="dialog" aria-controls="recordFilterDialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+        筛选
+      </button>
+    </div>
+    <div class="filter-line">
+      <div class="filter-types" role="radiogroup" aria-label="流水类型">
+        {% for value, title in [('', '全部'), ('expense', '支出'), ('income', '收入'), ('transfer', '转账')] %}
+        <label>
+          <input type="radio" name="type" value="{{ value }}" {% if loop.first %}checked{% endif %}>
+          <span>{{ title }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      <output class="filter-count" aria-live="polite"></output>
+    </div>
+    <div class="filter-applied" hidden></div>
+  </form>
+  <dialog id="recordFilterDialog" class="filter-sheet record-sheet" aria-labelledby="recordFilterTitle">
+    <form autocomplete="off">
+      <div class="sheet-heading">
+        <h2 id="recordFilterTitle">筛选流水</h2>
+        <button type="button" class="sheet-close" aria-label="关闭筛选">×</button>
+      </div>
+      <div class="filter-body">
+        <fieldset>
+          <legend>交易时间</legend>
+          <div class="filter-pills filter-range">
+            {% for key, label in [('month','本月'),('previous','上月'),('all','全部时间'),('custom','自定义')] %}
+            <label>
+              <input type="radio" name="range" value="{{ key }}" {% if loop.first %}checked{% endif %}>
+              <span>{{ label }}</span>
+            </label>
+            {% endfor %}
+          </div>
+          <div class="filter-dates" hidden>
+            <label>开始日期<input type="date" name="start"></label>
+            <label>结束日期<input type="date" name="end"></label>
+          </div>
+        </fieldset>
+        {% for key, title in [('category_id','分类'),('account_id','账户'),('member_id','成员')] %}
+        <fieldset>
+          <legend>{{ title }}</legend>
+          <div class="filter-pills" data-options="{{ key }}"></div>
+        </fieldset>
+        {% endfor %}
+      </div>
+      <div class="filter-actions">
+        <button type="button" class="filter-reset">重置</button>
+        <button type="submit" class="flow-action">确定</button>
+      </div>
+    </form>
+  </dialog>
+</article>

@@ -20,6 +20,9 @@ const money = new Intl.NumberFormat("zh-CN", {
 
 const currentMonth = localDay().slice(0, 7);
 let selectedMonth = currentMonth;
+let loadSequence = 0;
+let recordsSequence = 0;
+const statsPicker = new StatsPicker(() => load().catch(error => toast(error.message)));
 
 function $(selector) {
   return document.querySelector(selector);
@@ -83,65 +86,6 @@ function renderBarList(selector, rows, labelKey, valueKey, colorKey = "color") {
       .join("") || '<p class="muted">暂无数据。</p>';
 }
 
-function renderPie() {
-  const rows = expenseShares(state.summary?.categoryTotals || []);
-  const total = rows.reduce((sum, row) => sum + row.total, 0);
-  const pie = $("#mPie");
-  const legend = $("#mLegend");
-  if (!total) {
-    pie.style.background = "conic-gradient(#dbeafe 0deg 360deg)";
-    pie.innerHTML = "<span>0%</span>";
-    legend.innerHTML = '<p class="muted">暂无支出数据。</p>';
-    return;
-  }
-  let cursor = 0;
-  const segments = rows.map((row) => {
-    const start = cursor;
-    const degrees = (row.total / total) * 360;
-    cursor += degrees;
-    return `${safeColor(row.color)} ${start}deg ${cursor}deg`;
-  });
-  pie.style.background = `conic-gradient(${segments.join(", ")})`;
-  pie.innerHTML = `<span>${Math.round((rows[0].total / total) * 100)}%</span>`;
-  legend.innerHTML = rows
-    .map((row) => `<div class="legend-row"><i style="background:${safeColor(row.color)}"></i><span>${esc(row.category)}</span><strong>${Math.round((row.total / total) * 100)}%</strong></div>`)
-    .join("");
-}
-
-function renderDailyCalendar() {
-  const calendar = $("#mDailyCalendar");
-  if (!calendar || !state.summary) return;
-
-  const [year, month] = state.summary.month.split("-").map(Number);
-  const firstWeekday = new Date(year, month - 1, 1).getDay();
-  const daysInMonth = new Date(year, month, 0).getDate();
-  const dailyTotals = new Map();
-  state.summary.trend.forEach((row) => {
-    const day = Number(row.occurred_on.slice(-2));
-    const totals = dailyTotals.get(day) || { income: 0, expense: 0 };
-    if (row.type === "income" || row.type === "expense") totals[row.type] += Number(row.total);
-    dailyTotals.set(day, totals);
-  });
-
-  const todayKey = localDay();
-  const cells = Array.from({ length: firstWeekday }, () => '<div class="mobile-calendar-day is-empty" aria-hidden="true"></div>');
-  for (let day = 1; day <= daysInMonth; day += 1) {
-    const totals = dailyTotals.get(day) || { income: 0, expense: 0 };
-    const dateKey = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    const amounts = [
-      totals.income > 0 ? `<span class="is-income">+${money.format(totals.income)}</span>` : "",
-      totals.expense > 0 ? `<span class="is-expense">-${money.format(totals.expense)}</span>` : "",
-    ].join("");
-    cells.push(`
-      <button class="mobile-calendar-day${dateKey === todayKey ? " is-today" : ""}" type="button" data-mobile-calendar-date="${dateKey}" aria-label="查看 ${dateKey} 流水">
-        <span class="mobile-calendar-date">${day}</span>
-        <div class="mobile-calendar-amounts">${amounts}</div>
-      </button>
-    `);
-  }
-  calendar.innerHTML = cells.join("");
-}
-
 function canEditTransactions() {
   return ["super_admin", "household_admin", "editor"].includes(state.currentUser?.role);
 }
@@ -177,8 +121,7 @@ function syncMobileEditFields() {
   form.querySelector(".m-edit-to-account").classList.toggle("hidden", type !== "transfer");
 }
 
-function selectMobileTransactionForEdit(id) {
-  const item = [...state.dayRecords, ...state.records, ...(state.summary?.recent || [])].find((row) => row.id === Number(id));
+function selectMobileTransactionForEdit(item, source) {
   if (!item || !canEditTransactions()) return;
   const form = $("#mEditTransactionForm");
   const field = (name) => form.querySelector(`[name="${name}"]`);
@@ -189,6 +132,7 @@ function selectMobileTransactionForEdit(id) {
   syncMobileEditFields();
   field("id").value = item.id;
   form.dataset.version = item.version;
+  form.dataset.source = source;
   field("amount").value = item.amount;
   field("category_id").value = item.category_id || "";
   field("account_id").value = item.account_id;
@@ -213,6 +157,7 @@ function openCreateMobileDayTransaction() {
   form.reset();
   field("id").value = "";
   delete form.dataset.version;
+  form.dataset.source = "calendar";
   field("type").value = "expense";
   field("account_id").innerHTML = optionList(state.accounts);
   field("to_account_id").innerHTML = optionList(state.accounts);
@@ -234,38 +179,53 @@ function renderStats() {
   $("#mIncome").textContent = money.format(state.summary.income);
   $("#mExpense").textContent = money.format(state.summary.expense);
   $("#mNet").textContent = money.format(state.summary.net);
-  $("#mWorth").textContent = money.format(state.summary.netWorth);
-  renderPie();
+  $("#mWorth").textContent = money.format(state.summary.periodNetWorth);
+  renderShareChart($("#mPie"), $("#mLegend"), state.summary.categoryTotals, money);
   renderBarList("#mCategoryBars", state.summary.categoryTotals.filter((row) => row.type === "expense"), "category", "total");
   renderBarList("#mMemberBars", state.summary.memberTotals.map((row) => ({ ...row, color: "#5eead4" })), "name", "expense");
-  renderDailyCalendar();
+  renderStatsCalendar($("#mDailyCalendar"), state.summary, money);
   renderRecords("#mRecent", state.summary.recent || []);
-  renderRecords("#mRecords", state.records);
 }
 
 function renderSettings() {
   const totalBudget = state.budgets.find((item) => item.category_id === null);
-  const budgetAmount = totalBudget ? totalBudget.amount : state.summary?.budget || 0;
-  const spent = state.summary?.expense || 0;
+  const budgetAmount = totalBudget?.amount || 0;
+  const spent = state.budgetExpense;
   const percent = budgetAmount > 0 ? Math.round((spent / budgetAmount) * 100) : 0;
   const degrees = Math.min(360, Math.round((percent / 100) * 360));
   if ($("#mBudgetRing")) {
     $("#mBudgetRing").style.background = `conic-gradient(#38bdf8 ${degrees}deg, rgba(220, 242, 255, 0.8) ${degrees}deg)`;
     $("#mBudgetPercent").textContent = `${percent}%`;
-    $("#mBudgetHint").textContent = budgetAmount > 0 && spent > budgetAmount ? "本月超出预算 " + money.format(spent - budgetAmount) : budgetAmount > 0 ? `本月预算还剩 ${money.format(Math.max(budgetAmount - spent, 0))}` : "设置预算后可追踪本月支出压力。";
+    $("#mBudgetHint").textContent = budgetAmount > 0 && spent > budgetAmount ? "该月超出预算 " + money.format(spent - budgetAmount) : budgetAmount > 0 ? `该月预算还剩 ${money.format(Math.max(budgetAmount - spent, 0))}` : "设置预算后可追踪该月支出。";
   }
-  $("#mBudgetList").innerHTML =
-    state.budgets.map((item) => {
-      const category = state.categories.find((categoryItem) => categoryItem.id === item.category_id);
-      return `<div class="list-item"><span>${esc(category?.name || "总预算")}</span><strong>${money.format(item.amount)}</strong></div>`;
-    }).join("") || '<p class="muted">暂无预算。</p>';
-  $("#mCategoryList").innerHTML = state.categories.map((item) => `<div class="list-item"><span><i style="background:${safeColor(item.color)}"></i>${esc(item.name)}</span><strong>${esc(typeText(item.type))}</strong></div>`).join("");
-  $("#mMemberList").innerHTML = state.members.map((item) => `<div class="list-item"><span>${esc(item.name)}</span><strong>${esc(item.role)}</strong><button class="mini-danger" data-delete-member="${item.id}">删除</button></div>`).join("");
-  $("#mUserList").innerHTML =
-    (state.users || []).map((item) => {
-      const canDelete = item.id !== state.currentUser?.id && item.role !== "super_admin";
-      return `<div class="list-item"><span>${esc(item.display_name)}<small>${esc(item.member_name || "未绑定成员")} · ${esc(item.username)}</small></span><strong>${esc(item.role)}</strong>${canDelete ? `<button class="mini-danger" data-delete-user="${item.id}">删除</button>` : ""}</div>`;
-    }).join("") || '<p class="muted">暂无登录账号。</p>';
+  const canManage = state.currentUser.role !== "viewer";
+  $("#mBudgetList").innerHTML = state.budgets.map(item => {
+    const category = state.categories.find(row => row.id === item.category_id);
+    const button = canManage ? `<button class="manage-edit" type="button" data-family-open="${category ? "categoryBudget" : "totalBudget"}" data-budget-category="${item.category_id || ""}">调整</button>` : "";
+    return `<div class="manage-row"><div><strong>${esc(category?.name || "总预算")}</strong></div><b>${money.format(item.amount)}</b>${button}</div>`;
+  }).join("") || '<p class="muted">暂无预算</p>';
+  $("#mCategoryList").innerHTML = ["expense", "income"].map(type => {
+    const items = state.categories.filter(item => item.type === type);
+    return `<section class="category-group"><h3>${typeText(type)}分类 <small>${items.length}</small></h3>
+      <div class="category-grid">${items.map(item => `<div><i style="background:${safeColor(item.color)}" aria-hidden="true"></i>${esc(item.name)}</div>`).join("") || '<p class="muted">暂无分类</p>'}</div></section>`;
+  }).join("");
+  $("#familyMemberCount").textContent = state.members.length + " 位家庭成员";
+  const roleNames = { household_admin: "家庭管理员", editor: "可记账成员", viewer: "只读成员", super_admin: "超级管理员" };
+  const admin = ["household_admin", "super_admin"].includes(state.currentUser.role);
+  function familyRow(name, detail, button) {
+    return `<div class="family-row"><i aria-hidden="true">${esc(Array.from(name)[0] || "·")}</i><div><strong>${esc(name)}</strong><small>${esc(detail)}</small></div>${button}</div>`;
+  }
+  $("#mMemberList").innerHTML = state.members.map(item => {
+    const myself = item.id === state.currentUser.member_id;
+    const remove = admin && !myself && !state.users.some(user => user.member_id === item.id)
+      ? `<button type="button" data-delete-member="${item.id}">移除</button>` : "";
+    return familyRow(item.name, item.role + (myself ? " · 我" : ""), remove);
+  }).join("") || '<p class="muted">暂无成员</p>';
+  $("#mUserList").innerHTML = (state.users || []).map(item => {
+    const remove = admin && item.id !== state.currentUser.id && item.role !== "super_admin"
+      ? `<button type="button" data-delete-user="${item.id}">删除</button>` : "";
+    return familyRow(item.display_name, [item.username, item.member_name, roleNames[item.role]].filter(Boolean).join(" · "), remove);
+  }).join("") || '<p class="muted">暂无登录账号</p>';
   $("#mRecurringList").innerHTML = state.recurring.map((item) => `<div class="list-item action-row"><span>${esc(item.name)}<small>每月 ${item.day_of_month} 日 · ${esc(item.category_name || "")} · ${esc(item.account_name)}</small></span><strong>${money.format(item.amount)}</strong><button data-generate-recurring="${item.id}">生成本月</button></div>`).join("") || '<p class="muted">暂无周期账单。</p>';
   const accountTotal = state.accounts.reduce((sum, item) => sum + item.balance, 0);
   if ($("#mAssetValue")) {
@@ -275,39 +235,56 @@ function renderSettings() {
     $("#mAssetNetValue").textContent = money.format(state.summary?.netWorth || 0);
   }
   $("#mAssetList").innerHTML = state.assets.map((item) => `<div class="list-item"><span>${esc(item.name)}<small>${item.type === "asset" ? "资产" : "负债"}</small></span><strong>${money.format(item.amount)}</strong></div>`).join("") || '<p class="muted">暂无资产负债。</p>';
-  $("#mAccountList").innerHTML = state.accounts.map((item) => `<div class="list-item"><span>${esc(item.name)}<small>${esc(item.type)}</small></span><strong>${money.format(item.balance)}</strong></div>`).join("");
-  if ($("#mHouseholdNameInput") && state.household?.name) $("#mHouseholdNameInput").value = state.household.name;
+  $("#accountBalanceTotal").textContent = money.format(accountTotal);
+  $("#accountCount").textContent = state.accounts.length + " 个账户";
+  const accountTypes = { wallet: "电子钱包", debit: "银行卡", credit: "信用卡", cash: "现金" };
+  $("#mAccountList").innerHTML = state.accounts.map(item => `<div class="manage-row account-row"><i aria-hidden="true" style="background:${safeColor(item.color)}22">${esc((accountTypes[item.type] || "账户")[0])}</i><div><strong>${esc(item.name)}</strong><small>${esc(accountTypes[item.type] || item.type)}</small></div><b>${money.format(item.balance)}</b></div>`).join("") || '<p class="muted">暂无账户</p>';
 }
 
 function renderSelects() {
   renderEntry(state);
-  $("#mFilterCategory").innerHTML = '<option value="">全部分类</option>' + optionList(state.categories);
-  $("#mFilterAccount").innerHTML = '<option value="">全部账户</option>' + optionList(state.accounts);
-  $("#mFilterMember").innerHTML = '<option value="">全部成员</option>' + optionList(state.members);
+  renderFilterChoices($("#mFilterForm"), state);
   $("#mBudgetCategory").innerHTML = optionList(typedCategories("expense"));
   const recurringType = $("#mRecurringType")?.value || "expense";
   $("#mRecurringCategory").innerHTML = optionList(typedCategories(recurringType));
   $("#mRecurringAccount").innerHTML = optionList(state.accounts);
   $("#mRecurringMember").innerHTML = optionList(state.members);
-  $("#mAccountMemberSelect").innerHTML = optionList(state.members);
+
 }
 
 function renderAll() {
-  $("#mobileHousehold").textContent = state.household?.name || "家庭名称";
+  document.querySelectorAll("[data-family-name]").forEach(el => el.textContent = state.household.name);
   renderStats();
   renderSettings();
   renderSelects();
   enforceRole(state.currentUser);
 }
 
+async function loadMobileRecords() {
+  const form = $("#mFilterForm");
+  const params = recordParams(form);
+  const sequence = ++recordsSequence;
+  const records = await api("/api/transactions" + params);
+  if (sequence !== recordsSequence || params !== recordParams(form)) return;
+  state.records = records;
+  showRecordCount(form, records.length);
+  renderRecords("#mRecords", records);
+  if (state.currentUser) enforceRole(state.currentUser);
+}
+
 async function load() {
-  const [bootstrap, summary, records] = await Promise.all([
-    api(`/api/bootstrap?month=${selectedMonth}`),
-    api(`/api/summary?month=${selectedMonth}`),
-    api("/api/transactions" + recordParams($("#mFilterForm"), selectedMonth)),
+  const sequence = ++loadSequence;
+  const stats = api("/api/summary?" + statsPicker.query);
+  const sameMonth = statsPicker.period === "month" && statsPicker.date.slice(0, 7) === selectedMonth;
+  const [bootstrap, summary, budget] = await Promise.all([
+    api("/api/bootstrap?month=" + selectedMonth),
+    stats,
+    sameMonth ? stats : api("/api/summary?month=" + selectedMonth),
   ]);
-  Object.assign(state, bootstrap, { summary, records });
+  if (sequence !== loadSequence) return;
+  Object.assign(state, bootstrap, { summary, budgetExpense: budget.expense });
   renderAll();
+  await loadMobileRecords();
 }
 
 function bindPostForm(selector, path, success, mapper = (data) => data) {
@@ -327,22 +304,38 @@ function bindPostForm(selector, path, success, mapper = (data) => data) {
   });
 }
 
-document.querySelectorAll(".bottom-tabs button").forEach((button) => {
-  button.addEventListener("click", () => {
-    const target = button.dataset.moduleTarget;
-    document.querySelectorAll(".bottom-tabs button").forEach((item) => item.classList.toggle("active", item === button));
-    document.querySelectorAll(".module").forEach((item) => item.classList.toggle("active", item.dataset.module === target));
-    $("#mobileTitle").textContent = button.textContent;
+const moduleTabs = document.querySelectorAll(".bottom-tabs button");
+function showModule(target) {
+  if (target === "settings") showSubview($('[data-module="settings"]'), "profile");
+  moduleTabs.forEach(tab => {
+    const selected = tab.dataset.moduleTarget === target;
+    tab.classList.toggle("active", selected);
+    tab.setAttribute("aria-pressed", String(selected));
   });
+  document.querySelectorAll(".module").forEach(view => view.classList.toggle("active", view.dataset.module === target));
+  window.scrollTo(0, 0);
+}
+moduleTabs.forEach(tab => tab.addEventListener("click", () => showModule(tab.dataset.moduleTarget)));
+document.querySelectorAll("[data-home-target]").forEach(button => {
+  button.addEventListener("click", () => showModule(button.dataset.homeTarget));
 });
 
-document.querySelectorAll(".subtabs button").forEach((button) => {
-  button.addEventListener("click", () => {
-    const wrapper = button.closest(".module");
-    wrapper.querySelectorAll(".subtabs button").forEach((item) => item.classList.toggle("active", item === button));
-    wrapper.querySelectorAll(".subview").forEach((item) => item.classList.toggle("active", item.dataset.subview === button.dataset.subtab));
+function showSubview(wrapper, key) {
+  wrapper.querySelectorAll("[data-subtab]").forEach(button => {
+    const selected = button.dataset.subtab === key;
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-pressed", String(selected));
   });
+  wrapper.querySelectorAll(".subview").forEach(view => view.classList.toggle("active", view.dataset.subview === key));
+  const back = wrapper.querySelector("[data-profile-back]");
+  if (back) back.hidden = key === "profile";
+  window.scrollTo(0, 0);
+}
+
+document.querySelectorAll("[data-subtab], [data-profile-back]").forEach(button => {
+  button.addEventListener("click", () => showSubview(button.closest(".module"), button.dataset.subtab || "profile"));
 });
+if (location.hash === "#records") showModule("bills");
 
 $("#mRecurringType").addEventListener("change", event => {
   $("#mRecurringCategory").innerHTML = optionList(typedCategories(event.currentTarget.value));
@@ -351,40 +344,81 @@ $("#mMonthInput").value = selectedMonth;
 $("#mMonthInput").addEventListener("change", async (event) => {
   selectedMonth = event.currentTarget.value || localDay().slice(0, 7);
   event.currentTarget.value = selectedMonth;
-  $("#mFilterForm").reset();
-  await load();
+  await load().catch(error => toast(error.message));
 });
 
-bindPostForm("#mBudgetForm", "/api/budgets", "预算已保存", (data) => ({ month: selectedMonth, amount: data.amount }));
-bindPostForm("#mCategoryBudgetForm", "/api/budgets", "分类预算已保存", (data) => ({ month: selectedMonth, category_id: data.category_id, amount: data.amount }));
-bindPostForm("#mCategoryForm", "/api/categories", "分类已添加", (data) => ({ ...data, color: "#38bdf8" }));
-bindPostForm("#mMemberForm", "/api/members", "成员已添加");
-bindPostForm("#mMemberAccountForm", "/api/member-accounts", "成员登录账号已创建");
 bindPostForm("#mRecurringForm", "/api/recurring", "周期账单已添加", (data) => ({ ...data, active: true }));
 bindPostForm("#mAssetForm", "/api/assets", "资产负债已添加");
-bindPostForm("#mAccountForm", "/api/accounts", "账户已添加", (data) => ({ ...data, color: "#38bdf8" }));
 
-$("#mHouseholdNameForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  try {
-    await api("/api/household", { method: "PATCH", body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget).entries())) });
-    toast("家庭名称已更新");
-    await load();
-  } catch (error) {
-    toast("只有家庭管理员可以修改家庭名称");
-  }
+document.addEventListener("click", event => {
+    const button = event.target.closest("[data-family-open]");
+    if (!button) return;
+    const dialog = document.getElementById(button.dataset.familyOpen);
+    if (!state.currentUser) return toast("正在加载家庭资料，请稍后再试");
+    const form = dialog.querySelector("form");
+    form.reset();
+    form.querySelector(".family-error").textContent = "";
+    if (dialog.id === "renameFamily") form.elements.name.value = state.household.name;
+    if (dialog.id === "addLogin") form.elements.member_id.innerHTML = optionList(state.members);
+    if (dialog.id === "totalBudget") form.elements.amount.value = state.budgets.find(row => row.category_id === null)?.amount ?? "";
+    if (dialog.id === "categoryBudget") {
+      form.elements.category_id.innerHTML = optionList(typedCategories("expense"));
+      if (button.dataset.budgetCategory) form.elements.category_id.value = button.dataset.budgetCategory;
+      form.elements.amount.value = state.budgets.find(row => String(row.category_id) === form.elements.category_id.value)?.amount ?? "";
+    }
+    dialog.showModal();
+    form.querySelector("input,select").focus();
+});
+$("#mBudgetCategory").addEventListener("change", event => {
+  event.currentTarget.form.elements.amount.value = state.budgets.find(row => String(row.category_id) === event.currentTarget.value)?.amount ?? "";
+});
+const familyActions = {
+  totalBudget: ["/api/budgets", "POST", "预算已保存"],
+  categoryBudget: ["/api/budgets", "POST", "分类预算已保存"],
+  addCategory: ["/api/categories", "POST", "分类已添加"],
+  addAccount: ["/api/accounts", "POST", "账户已添加"],
+  renameFamily: ["/api/household", "PATCH", "家庭名称已更新"],
+  addMember: ["/api/members", "POST", "成员已添加"],
+  addLogin: ["/api/member-accounts", "POST", "登录账号已创建"]
+};
+document.querySelectorAll(".family-dialog").forEach(dialog => {
+  const form = dialog.querySelector("form");
+  const close = dialog.querySelector("[data-family-close]");
+  const submit = form.querySelector("[type=submit]");
+  close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", event => { if (submit.disabled) event.preventDefault(); });
+  dialog.addEventListener("close", () => form.reset());
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const [path, method, success] = familyActions[dialog.id];
+    close.disabled = submit.disabled = true;
+    try {
+      const data = Object.fromEntries(new FormData(form));
+      if (path === "/api/budgets") data.month = selectedMonth;
+      if (dialog.id === "addCategory" || dialog.id === "addAccount") data.color = "#38bdf8";
+      await api(path, { method, body: JSON.stringify(data) });
+    } catch (error) {
+      const messages = { "username exists": "登录用户名已被使用", "password too short": "密码至少需要 12 位",
+        "display name must be chinese": "显示名称需为 2 至 12 个汉字", "username must be english": "用户名需为 3 至 24 个英文字母" };
+      form.querySelector(".family-error").textContent = messages[error.message] || error.message;
+      return;
+    } finally {
+      close.disabled = submit.disabled = false;
+    }
+    dialog.close();
+    toast(success);
+    await load().catch(() => toast("已保存，请刷新查看"));
+  });
 });
 
 bindImport($("#mImportForm"), load, toast);
 
-$("#mDailyCalendar").addEventListener("click", (event) => {
-  const day = event.target.closest("[data-mobile-calendar-date]");
-  if (day) openMobileDayRecords(day.dataset.mobileCalendarDate).catch(() => toast("当天流水加载失败"));
-});
+bindStatsCalendar($("#mDailyCalendar"), statsPicker, openMobileDayRecords, toast);
 
 $("#mDayRecordsDialog").addEventListener("click", (event) => {
   const editButton = event.target.closest("[data-mobile-edit-transaction]");
-  if (editButton) selectMobileTransactionForEdit(editButton.dataset.mobileEditTransaction);
+  if (editButton) selectMobileTransactionForEdit(state.dayRecords.find(row => row.id === Number(editButton.dataset.mobileEditTransaction)), "calendar");
   if (event.target.closest("[data-close-mobile-day-dialog]")) $("#mDayRecordsDialog").close();
 });
 $("#mAddDayTransaction").addEventListener("click", openCreateMobileDayTransaction);
@@ -419,10 +453,10 @@ $("#mEditTransactionForm").addEventListener("submit", async (event) => {
     await api(id ? `/api/transactions/${id}` : "/api/transactions", { method: id ? "PATCH" : "POST", body: JSON.stringify(data) });
     toast(id ? "流水已更新" : "流水已新增");
     $("#mEditTransactionDialog").close();
-    selectedMonth = data.occurred_on.slice(0, 7);
-    $("#mMonthInput").value = selectedMonth;
+    const fromCalendar = $("#mEditTransactionForm").dataset.source === "calendar";
+    if (fromCalendar) statsPicker.select(statsPicker.period, data.occurred_on, false);
     await load();
-    await openMobileDayRecords(data.occurred_on);
+    if (fromCalendar) await openMobileDayRecords(data.occurred_on);
   } catch (error) {
     toast(error.message);
   }
@@ -450,19 +484,13 @@ $("#mDeleteEditingTransaction").addEventListener("click", () => {
   deleteMobileTransaction($("#mEditTransactionForm").querySelector('[name="id"]').value);
 });
 
-$("#mFilterForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  state.records = await api("/api/transactions" + recordParams(event.currentTarget, selectedMonth));
-  renderRecords("#mRecords", state.records);
-  enforceRole(state.currentUser);
-});
+bindRecordFilter($("#mFilterForm"), loadMobileRecords);
 
 document.addEventListener("click", async (event) => {
   const editTransactionButton = event.target.closest("[data-mobile-edit-menu-transaction]");
   if (editTransactionButton) {
     const item = [...state.records, ...(state.summary?.recent || [])].find((row) => row.id === Number(editTransactionButton.dataset.mobileEditMenuTransaction));
-    if (item) state.selectedDate = item.occurred_on;
-    selectMobileTransactionForEdit(editTransactionButton.dataset.mobileEditMenuTransaction);
+    selectMobileTransactionForEdit(item, "list");
     return;
   }
   const transactionButton = event.target.closest("[data-delete-transaction]");
@@ -481,7 +509,8 @@ document.addEventListener("click", async (event) => {
       });
       toast("已生成本月流水");
     } else {
-      if (!window.confirm("确定执行删除操作？")) return;
+      const name = (member || user).closest(".family-row").querySelector("strong").textContent;
+      if (!window.confirm(member ? `确定移除家庭成员“${name}”？` : `确定删除“${name}”的登录账号？`)) return;
       const path = member ? "/api/members/" + member.dataset.deleteMember : "/api/member-accounts/" + user.dataset.deleteUser;
       await api(path, { method: "DELETE" });
       toast("已删除");
@@ -496,3 +525,14 @@ bindEntry(load, toast);
 bindExport(toast);
 bindTransfer($("#mEditTransactionForm"));
 load().catch(() => toast("加载失败，请重新登录"));
+
+// Rotate the four supplied GIFs while the home screen is visible.
+const homeRabbit = $("#homeRabbit");
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let rabbitIndex = 1;
+setInterval(() => {
+  if (document.hidden || reducedMotion.matches || ! $('[data-module="home"]').classList.contains("active")) return;
+  rabbitIndex = rabbitIndex % 4 + 1;
+  homeRabbit.src = "/static/home-rabbit-" + rabbitIndex + ".gif";
+  document.querySelectorAll(".home-carousel-indicators i").forEach((dot, index) => dot.classList.toggle("is-current", index === rabbitIndex - 1));
+}, 6000);

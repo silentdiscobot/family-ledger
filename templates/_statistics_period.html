@@ -1,0 +1,41 @@
+<section class="stats-period" aria-label="统计时间">
+  <div class="period-dates">
+    <button type="button" data-move="-1" aria-label="上个月">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+    </button>
+    <button type="button" class="period-open" aria-haspopup="dialog" aria-controls="statsDateDialog">
+      <span class="period-caption" aria-live="polite"></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <button type="button" data-move="1" aria-label="下个月">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+    </button>
+  </div>
+  <div class="period-shortcuts" role="group" aria-label="统计周期">
+    {% for key, label in [('day','今天'),('week','本周'),('month','本月'),('year','今年')] %}
+    <button type="button" data-quick="{{ key }}">{{ label }}</button>
+    {% endfor %}
+    <button type="button" data-quick="custom" aria-haspopup="dialog" aria-controls="statsDateDialog">自选</button>
+  </div>
+</section>
+<dialog class="filter-sheet period-dialog" id="statsDateDialog" aria-labelledby="statsDateTitle">
+  <div class="sheet-heading">
+    <h2 id="statsDateTitle">选择统计时间</h2>
+    <button type="button" class="sheet-close" aria-label="关闭日期选择">×</button>
+  </div>
+  <div class="period-tabs" role="group" aria-label="选择统计方式">
+    {% for key, label in [('day','按日'),('week','按周'),('month','按月'),('year','按年')] %}
+    <button type="button" data-scope="{{ key }}">{{ label }}</button>
+    {% endfor %}
+  </div>
+  <div class="period-nav">
+    <button type="button" data-step="-1" aria-label="上一页">‹</button>
+    <div class="period-scope">
+      <span class="year-range"></span>
+      <select aria-label="年份" data-part="year"></select>
+      <select aria-label="月份" data-part="month"></select>
+    </div>
+    <button type="button" data-step="1" aria-label="下一页">›</button>
+  </div>
+  <div class="period-options"></div>
+</dialog>

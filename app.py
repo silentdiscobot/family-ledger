@@ -19,7 +19,7 @@ from ledger_reports import export_pdf, export_word
 
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "family_ledger.db"
+DB_PATH = Path(os.environ.get("LEDGER_DB_PATH") or BASE_DIR / "family_ledger.db")
 
 app = Flask(__name__)
 app.config.update(
@@ -555,20 +555,11 @@ def session_timeout_response() -> Response:
         session.clear()
     if request.path.startswith("/api/"):
         return jsonify({"error": "session expired"}), 401
-    target = "adminlogin" if request.path.startswith("/admin") else "login"
-    return redirect(url_for(target, next=request.full_path if request.query_string else request.path))
+    return redirect(url_for("adminlogin" if request.path.startswith("/admin") else "login"))
 
 
 def is_open_endpoint() -> bool:
     return request.endpoint in {"login", "adminlogin", "api_login", "captcha", "favicon", "static"}
-
-
-def is_mobile_request() -> bool:
-    if request.args.get("desktop") == "1":
-        return False
-    user_agent = request.headers.get("User-Agent", "").lower()
-    mobile_marks = ("iphone", "android", "mobile", "micromessenger", "ipad", "ipod")
-    return any(mark in user_agent for mark in mobile_marks)
 
 
 @app.context_processor
@@ -587,13 +578,15 @@ def check_csrf():
     token = request.headers.get("X-CSRF-Token") if request.path.startswith("/api/") else request.form.get("_csrf")
     if not token or not secrets.compare_digest(token.encode(), session.get("csrf", "").encode()):
         if request.endpoint in {"login", "adminlogin"}:
-            return redirect(url_for(request.endpoint, expired=1, next=request.args.get("next")), code=303)
+            return redirect(url_for(request.endpoint, expired=1), code=303)
         return forbidden("页面已失效，请刷新后重试")
     return None
 
 
 @app.before_request
 def require_login():
+    if request.endpoint is None:
+        return None
     if is_open_endpoint():
         return check_csrf()
     if not session.get("user_id") or session_expired():
@@ -736,10 +729,10 @@ def login_form(admin_page):
             user, status = authenticate(request.form.get("username", "").strip(), password)
             if status == 429:
                 error = "登录尝试过多，请五分钟后再试。"
-            elif not user:
+            elif not user or (not admin_page and user["role"] == "super_admin"):
                 error = "用户名或密码不正确，或账号已停用。"
-            elif (user["role"] == "super_admin") != admin_page:
-                return redirect(url_for("login" if admin_page else "adminlogin"))
+            elif admin_page and user["role"] != "super_admin":
+                return redirect(url_for("login"))
             else:
                 if user["change_password"]:
                     replacement = request.form.get("new_password", "")
@@ -756,15 +749,11 @@ def login_form(admin_page):
                                              (generate_password_hash(replacement), user["id"], user["auth_version"]))
                         db.commit()
                         if not updated.rowcount:
-                            return redirect(url_for("adminlogin"))
+                            return redirect(url_for(request.endpoint))
                         user["auth_version"] += 1
                 if not error:
                     set_login_session(user)
-                    target = request.args.get("next", "")
-                    if not admin_page and target in {"/", "/dashboard", "/entry", "/records", "/budget", "/accounts",
-                                                     "/categories", "/members", "/recurring", "/assets", "/import-export", "/mobile"}:
-                        return redirect(target)
-                    return redirect(url_for("admin" if admin_page else "index"))
+                    return redirect(url_for("admin" if admin_page else "mobile"))
     return render_template("admin_login.html" if admin_page else "login.html", error=error, change=change)
 
 
@@ -820,7 +809,7 @@ def api_login():
     if not user:
         return jsonify(error="invalid credentials"), 401
     if user["role"] == "super_admin" or user["change_password"]:
-        return forbidden("超级管理员请使用网页管理后台")
+        return forbidden("登录失败")
     set_login_session(user)
     return jsonify(
         {
@@ -851,35 +840,26 @@ def adminlogout():
     return redirect(url_for("adminlogin"))
 
 
-@app.route("/")
-@app.route("/<page>")
-def index(page: str = "dashboard"):
+@app.get("/")
+@app.get("/home")
+@app.get("/dashboard")
+@app.get("/mobile")
+def mobile():
     if is_super_admin():
         return redirect(url_for("admin"))
-    allowed = {"dashboard", "entry", "records", "budget", "accounts", "categories", "members", "settings", "recurring", "assets", "import-export"}
-    if page == "settings":
-        page = "categories"
-    if page == "create-household-account" and not is_super_admin():
-        page = "dashboard"
-    if is_mobile_request():
-        return render_template("mobile.html", username=session.get("display_name"))
-    return render_template(
-        "index.html",
-        page=page if page in allowed else "dashboard",
-        username=session.get("display_name"),
-        user_role=current_role(),
-    )
+    return render_template("mobile.html", username=session.get("display_name"), home_day=date.today(),
+                           initial_module="stats" if request.path == "/dashboard" else "home")
 
 
-@app.route("/mobile")
-def mobile():
-    return render_template("mobile.html", username=session.get("display_name"))
+@app.get("/records")
+def records_page():
+    return redirect("/dashboard#records")
 
 
 @app.route("/admin")
 def admin():
     if not is_super_admin():
-        return redirect(url_for("login"))
+        return redirect(url_for("adminlogin"))
     return render_template("admin.html", username=session.get("display_name"))
 
 
@@ -965,11 +945,38 @@ def admin_bootstrap():
     )
 
 
+def statistics_range():
+    """Use a local calendar date as the anchor. SQL ranges are half-open."""
+    period = request.args.get("period", "month")
+    if period not in ("year", "month", "week", "day"):
+        raise InvalidInput("统计周期须为年、月、周或日")
+    if "date" in request.args:
+        anchor = date.fromisoformat(day_value(request.args["date"]))
+    elif period == "month":
+        anchor = date.fromisoformat(month_value(request.args.get("month")) + "-01")
+    else:
+        anchor = date.today()
+    month = anchor.isoformat()[:7]
+    try:
+        if period == "year":
+            start = date(anchor.year, 1, 1)
+            end = date(anchor.year + 1, 1, 1)
+        elif period == "month":
+            return period, month, *month_range(month)
+        elif period == "week":
+            start = anchor - timedelta(days=anchor.weekday())
+            end = start + timedelta(days=7)
+        else:
+            start, end = anchor, anchor + timedelta(days=1)
+    except (ValueError, OverflowError):
+        raise InvalidInput("统计日期超出支持范围") from None
+    return period, month, start.isoformat(), end.isoformat()
+
+
 @app.route("/api/summary")
 def summary():
-    month = month_value(request.args.get("month"))
+    period, month, start, end = statistics_range()
     household_id = current_household_id()
-    start, end = month_range(month)
     category_totals = rows(
         """
         SELECT t.type, COALESCE(c.name, CASE WHEN t.type='transfer' THEN '转账' ELSE '未分类' END) AS category, COALESCE(c.color, '#93c5fd') AS color, SUM(CAST(ROUND(t.amount*100) AS INTEGER))/100.0 AS total
@@ -994,13 +1001,25 @@ def summary():
     )
     income = sum(round(row["total"]*100) for row in category_totals if row["type"] == "income") / 100
     expense = sum(round(row["total"]*100) for row in category_totals if row["type"] == "expense") / 100
-    budget = one("SELECT amount FROM budgets WHERE household_id = ? AND month = ? AND category_id IS NULL", (household_id, month))
+    budget = one("SELECT amount FROM budgets WHERE household_id = ? AND month = ? AND category_id IS NULL",
+                 (household_id, month)) if period == "month" else None
     asset_total = one("SELECT COALESCE(SUM(CAST(ROUND(amount*100) AS INTEGER)), 0)/100.0 AS total FROM assets WHERE household_id = ? AND type = 'asset'", (household_id,))["total"]
     liability_total = one("SELECT COALESCE(SUM(CAST(ROUND(amount*100) AS INTEGER)), 0)/100.0 AS total FROM assets WHERE household_id = ? AND type = 'liability'", (household_id,))["total"]
     account_total = one("SELECT COALESCE(SUM(CAST(ROUND(balance*100) AS INTEGER)), 0)/100.0 AS total FROM accounts WHERE household_id = ?", (household_id,))["total"]
+    # Balances include every posted transaction. Reverse subsequent net cash
+    # flows for an estimate, since assets and liabilities have no dated history.
+    later_cents = one("""
+        SELECT COALESCE(SUM(CASE type WHEN 'income' THEN 1 WHEN 'expense' THEN -1 ELSE 0 END
+                            * CAST(ROUND(amount*100) AS INTEGER)), 0) AS net
+        FROM transactions WHERE household_id=? AND occurred_on>=?
+    """, (household_id, end))["net"]
+    worth = round(account_total + asset_total - liability_total, 2)
     return jsonify(
         {
             "month": month,
+            "period": period,
+            "start": start,
+            "end": (date.fromisoformat(end) - timedelta(days=1)).isoformat(),
             "income": income,
             "expense": expense,
             "net": round(income - expense, 2),
@@ -1018,7 +1037,8 @@ def summary():
                 """,
                 (household_id, start, end),
             ),
-            "netWorth": round(account_total + asset_total - liability_total, 2),
+            "netWorth": worth,
+            "periodNetWorth": (round(worth * 100) - later_cents) / 100,
             "assetTotal": asset_total,
             "liabilityTotal": liability_total,
         }
@@ -1036,6 +1056,10 @@ def transactions():
 
     clauses = []
     params: list = []
+    if "period" in request.args:
+        _, _, start, end = statistics_range()
+        clauses.append("t.occurred_on >= ? AND t.occurred_on < ?")
+        params.extend((start, end))
     for key, column in [("type", "t.type"), ("category_id", "t.category_id"), ("account_id", "t.account_id"), ("member_id", "t.member_id")]:
         value = request.args.get(key)
         if value:
@@ -1620,4 +1644,6 @@ if __name__ == "__main__":
     host = os.environ.get("FLASK_HOST", "127.0.0.1")
     port = int(os.environ.get("FLASK_PORT", "5050"))
     debug = os.environ.get("FLASK_DEBUG", "0").lower() in {"1", "true", "yes", "on"}
+    if host in {"127.0.0.1", "::1", "localhost"}:
+        app.config["TEMPLATES_AUTO_RELOAD"] = True
     app.run(host=host, port=port, debug=debug)

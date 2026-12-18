@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="login-page">
   <head>
     <meta charset="utf-8">
     <meta name="csrf-token" content="{{ csrf_token }}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>超级管理员登录 - 家庭记账</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}?v=20261218g">
   </head>
   <body class="login-body">
     <main class="login-shell">
-      <section class="login-card glass">
+      <section class="login-card">
         <div class="brand login-brand">
           <div class="brand-mark">¥</div>
           <div>
@@ -32,9 +32,9 @@
           <label>新密码<input name="new_password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
           <label>确认新密码<input name="confirm_password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
           {% endif %}
-          <label>验证码</label>
+          <label for="loginCaptcha">验证码</label>
           <div class="captcha-row">
-            <input name="captcha" autocomplete="off" placeholder="输入右侧验证码" required>
+            <input id="loginCaptcha" name="captcha" autocomplete="off" placeholder="输入右侧验证码" required>
             <button class="captcha-btn" type="button" title="刷新验证码">
               <img id="captchaImage" src="{{ url_for('captcha') }}" alt="验证码">
             </button>

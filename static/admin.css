@@ -1,0 +1,515 @@
+:root {
+  --text: #0f2742;
+  --muted: #5f7895;
+  --line: rgba(125, 188, 232, 0.34);
+  --glass: rgba(255, 255, 255, 0.58);
+  --blue: #38bdf8;
+  --blue-dark: #1d7fb8;
+  --cyan: #5eead4;
+  --shadow: 0 24px 70px rgba(31, 112, 168, 0.18);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  color: var(--text);
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background:
+    radial-gradient(circle at 16% 12%, rgba(94, 234, 212, 0.44), transparent 28%),
+    radial-gradient(circle at 80% 4%, rgba(56, 189, 248, 0.34), transparent 28%),
+    linear-gradient(135deg, #f8fdff 0%, #e7f7ff 45%, #ffffff 100%);
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 24px;
+  min-height: 100vh;
+  padding: 24px;
+}
+
+.glass {
+  border: 1px solid rgba(255, 255, 255, 0.74);
+  background: linear-gradient(145deg, var(--glass), rgba(221, 246, 255, 0.42));
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(24px) saturate(135%);
+}
+
+.sidebar {
+  position: sticky;
+  top: 24px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 48px);
+  padding: 20px;
+  border-radius: 24px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  color: white;
+  font-weight: 800;
+  background: linear-gradient(135deg, var(--blue), var(--cyan));
+  box-shadow: 0 12px 28px rgba(56, 189, 248, 0.34);
+}
+
+.brand strong,
+.brand span,
+.sidebar-foot strong,
+.sidebar-foot span,
+.list-item small {
+  display: block;
+}
+
+.brand span,
+.sidebar-foot span,
+.eyebrow,
+label,
+.muted,
+.list-item small {
+  color: var(--muted);
+}
+
+nav {
+  display: grid;
+  gap: 7px;
+  margin-top: 28px;
+  overflow: auto;
+  padding-right: 2px;
+}
+
+nav a {
+  color: var(--text);
+  text-decoration: none;
+  padding: 10px 12px;
+  border-radius: 13px;
+  font-weight: 700;
+}
+
+nav a.active,
+nav a:hover {
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--blue-dark);
+}
+
+.sidebar-foot {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin-top: 72px;
+  padding: 18px 15px;
+  border-radius: 18px;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.48);
+}
+
+.sidebar-foot strong {
+  width: 100%;
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.logout-form {
+  width: 100%;
+  margin: 10px 0 0;
+}
+
+.logout-form button {
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--blue-dark);
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.7);
+}
+
+main {
+  display: grid;
+  align-content: start;
+  gap: 22px;
+}
+
+.topbar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 16px 4px 4px;
+}
+
+.eyebrow {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0;
+  text-transform: uppercase;
+}
+
+h1,
+h2 {
+  margin: 0;
+  letter-spacing: 0;
+}
+
+h1 {
+  max-width: 760px;
+  font-size: clamp(32px, 5vw, 56px);
+  line-height: 1.05;
+}
+
+h2 {
+  font-size: 20px;
+}
+
+label {
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+input {
+  width: 100%;
+  min-height: 42px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 0 12px;
+  color: var(--text);
+  outline: none;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+input:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.16);
+}
+
+.page {
+  display: none;
+}
+
+.page.active {
+  display: grid;
+  gap: 16px;
+}
+
+.panel {
+  border-radius: 24px;
+}
+
+.content-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.panel {
+  padding: 20px;
+}
+
+.wide {
+  grid-column: 1 / -1;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.primary-btn,
+.inline-form button {
+  min-height: 44px;
+  border: 0;
+  border-radius: 14px;
+  color: white;
+  font-weight: 800;
+  background: linear-gradient(135deg, #1ba9ec, #55dcc8);
+  box-shadow: 0 14px 32px rgba(56, 189, 248, 0.3);
+  text-decoration: none;
+}
+
+.inline-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.inline-form.roomy {
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+}
+
+.simple-list {
+  display: grid;
+  gap: 12px;
+}
+
+.section-list {
+  margin-top: 16px;
+}
+
+.list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.list-item {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.52);
+}
+
+.managed-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+}
+
+.danger-btn {
+  min-height: 34px;
+  border: 1px solid rgba(251, 113, 133, 0.38);
+  border-radius: 12px;
+  color: #be123c;
+  font-weight: 800;
+  background: rgba(255, 241, 242, 0.76);
+}
+
+.list-item span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 800;
+}
+
+.list-item span {
+  flex-wrap: wrap;
+}
+
+.toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  transform: translateY(20px);
+  opacity: 0;
+  pointer-events: none;
+  padding: 13px 16px;
+  border-radius: 14px;
+  color: white;
+  background: rgba(15, 39, 66, 0.88);
+  transition: 0.2s ease;
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+html.login-page {
+  min-height: 100%;
+  background: #e4f4fd;
+}
+
+.login-body {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(ellipse at 10% 0, #bbf5ed, transparent 58%),
+    radial-gradient(ellipse at 95% 0, #bfe7fe, transparent 60%),
+    #e4f4fd;
+}
+
+.login-shell {
+  display: block;
+  width: min(100%, 440px);
+  min-width: 0;
+}
+
+.login-card {
+  padding: 28px;
+  border-radius: 24px;
+  background: #f9fdff;
+  box-shadow: 0 16px 54px #18456e1a;
+}
+
+.login-brand {
+  margin-bottom: 26px;
+}
+
+.login-copy {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 22px;
+}
+
+.login-copy h1 {
+  font-size: 29px;
+}
+
+.login-form .primary-btn {
+  background: #0876ac; box-shadow: none;
+}
+
+.login-form input {
+  min-width: 0; background: #fff;
+}
+
+.login-form .captcha-row {
+  margin-top: -7px;
+}
+
+.login-form {
+  display: grid;
+  gap: 14px;
+}
+
+.admin-shell .content-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.alert {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid rgba(251, 113, 133, 0.34);
+  border-radius: 14px;
+  color: #be123c;
+  background: rgba(255, 241, 242, 0.82);
+  font-weight: 800;
+}
+
+.captcha-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(42%, 148px);
+  gap: 10px;
+}
+
+.captcha-btn {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  min-height: 46px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.captcha-btn img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+@media (max-width: 1180px) {
+  .app-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar {
+    position: static;
+    height: auto;
+  }
+
+  nav {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .inline-form.roomy {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .app-shell {
+    padding: 14px;
+  }
+
+  .topbar,
+  .panel-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .topbar {
+    display: grid;
+  }
+
+  h1 {
+    font-size: 34px;
+  }
+
+  nav,
+  .content-grid,
+  .inline-form,
+  .inline-form.roomy,
+  .managed-item {
+    grid-template-columns: 1fr;
+  }
+
+  .sidebar-foot {
+    display: none;
+  }
+
+  .login-body {
+    padding: 16px;
+  }
+
+  .login-card {
+    padding: clamp(16px, 5vw, 24px);
+  }
+
+  .login-copy h1 {
+    font-size: clamp(22px, 7.5vw, 31px);
+  }
+
+  .login-form input {
+    min-width: 0;
+    min-height: 46px;
+    font-size: 16px;
+  }
+
+  .captcha-row {
+    gap: 8px;
+  }
+
+  .captcha-row input::placeholder {
+    font-size: 14px;
+  }
+}

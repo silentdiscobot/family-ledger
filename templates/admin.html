@@ -5,7 +5,7 @@
     <meta name="csrf-token" content="{{ csrf_token }}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>超级管理员 - 家庭记账</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
   </head>
   <body>
     <div class="app-shell admin-shell">
@@ -19,7 +19,6 @@
         </a>
         <nav>
           <a class="active" href="/admin">创建新家庭账号</a>
-          <a href="/login">家庭登录入口</a>
         </nav>
         <div class="sidebar-foot">
           <span>用户名称</span>
@@ -72,7 +71,6 @@
     </div>
 
     <div id="toast" class="toast"></div>
-    <script src="/static/ledger.js"></script>
     <script src="{{ url_for('static', filename='admin.js') }}"></script>
   </body>
 </html>

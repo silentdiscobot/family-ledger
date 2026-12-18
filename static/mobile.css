@@ -358,13 +358,8 @@ textarea {
   border-radius: 20px;
 }
 
-.scroll-tabs {
-  display: flex;
-  overflow-x: auto;
-}
-
-.scroll-tabs button {
-  min-width: 88px;
+.settings-tabs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .subtabs button,

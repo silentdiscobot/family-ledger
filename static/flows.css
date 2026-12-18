@@ -5,31 +5,42 @@ html[data-page="import-export"] .month-picker,
 .flow-page main { min-width: 0; grid-template-columns: minmax(0,1fr); }
 html[data-page="import-export"] .topbar { width: 100%; max-width: 1040px; margin: 0 auto; }
 .flow-page #pageTitle { font-size: 36px; }
-.flow-page .sidebar-foot { margin-top: auto; }
-.flow-page .sidebar nav { margin-bottom: 16px; }
+html[data-page] .sidebar-foot { margin-top: auto; }
+@media (min-width: 900px) {
+  html[data-page] .sidebar { overflow-y: auto; }
+  html[data-page] .sidebar > * { flex-shrink: 0; }
+}
+html[data-page] .sidebar nav { margin-bottom: 16px; }
 @media (min-width: 900px) and (max-width: 1180px) {
-  .flow-page .app-shell { grid-template-columns: 204px minmax(0,1fr); gap: 18px; }
-  .flow-page .sidebar { position: sticky; height: calc(100vh - 48px); padding: 16px; }
-  .flow-page .sidebar nav { grid-template-columns: 1fr; }
+  html[data-page] .app-shell { grid-template-columns: 204px minmax(0,1fr); gap: 18px; }
+  html[data-page] .sidebar { position: sticky; height: calc(100vh - 48px); padding: 16px; }
+  html[data-page] .sidebar nav { grid-template-columns: 1fr; }
 }
 @media (max-height: 810px) and (min-width: 900px) {
-  .flow-page .sidebar nav { gap: 3px; margin-top: 15px; }
-  .flow-page .sidebar nav a { padding-block: 7px; }
+  html[data-page] .sidebar nav { gap: 3px; margin-top: 15px; }
+  html[data-page] .sidebar nav a { padding-block: 7px; }
   .flow-page .topbar { padding-top: 0; }
   .flow-page main { gap: 16px; }
 }
 @media (max-width: 899px) {
-  .flow-page .app-shell { grid-template-columns: minmax(0,1fr); align-content: start; gap: 14px; }
-  .flow-page .sidebar { padding: 12px; border-radius: 18px; }
-  .flow-page .sidebar nav {
-    display: flex; gap: 2px; white-space: nowrap; margin: 10px 0 0; font-size: 14px; scrollbar-width: thin;
+  html[data-page] .app-shell { grid-template-columns: minmax(0,1fr); align-content: start; gap: 14px; }
+  html[data-page] .sidebar { position: relative; top: auto; padding: 12px; border-radius: 18px; }
+  html[data-page] .sidebar nav a { padding: 8px 4px; text-align: center; }
+  html[data-page] .sidebar .brand { margin-right: 84px; }
+  html[data-page] .sidebar nav {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(5.5em, 1fr));
+    gap: 4px;
+    margin: 12px 0 0;
+    padding: 0;
+    font-size: 14px;
   }
-  .flow-page .sidebar-foot {
+  html[data-page] .sidebar-foot {
     position: absolute; top: 14px; right: 12px; padding: 0; display: block;
   }
-  .flow-page .sidebar-foot :is(strong,span),
+  html[data-page] .sidebar-foot :is(strong,span),
   .flow-page #pageKicker { display: none; }
-  .flow-page .logout-form { margin: 0; }
+  html[data-page] .logout-form { margin: 0; }
   .flow-page #pageTitle { font-size: 28px; }
   .flow-page .topbar { padding: 0; }
   .flow-page main { gap: 12px; }
@@ -178,4 +189,36 @@ html[data-page="import-export"] .topbar { width: 100%; max-width: 1040px; margin
   .file-types b { width: 25px; height: 32px; }
   .flow-card .file-drop { min-height: 136px; }
   .exchange { gap: 14px; }
+}
+
+/* Shared picker surface for statistics and transaction filters. */
+.filter-sheet {
+  width: min(440px, calc(100vw - 32px));
+  max-width: none;
+  max-height: 88vh;
+  max-height: 88dvh;
+  padding: 0;
+  color: #142f46;
+  background: #fff;
+  border: 0;
+  border-radius: 22px;
+  box-shadow: 0 24px 80px #14365438;
+  overscroll-behavior: contain;
+}
+.filter-sheet::backdrop { background: #0e263c59; }
+body:has(.filter-sheet[open]) { overflow: hidden; }
+.sheet-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 12px; }
+.filter-sheet .sheet-heading h2 { margin: 0; font-size: 19px; font-weight: 700; }
+.filter-sheet button.sheet-close {
+  display: grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0;
+  border: 0; border-radius: 50%; color: #4b667b; background: #eff5f9;
+  font-size: 22px; font-weight: 400; line-height: 1; cursor: pointer;
+}
+.filter-sheet :focus-visible { outline: 2px solid #0784b8; outline-offset: 2px; }
+@media (max-width: 620px) {
+  .filter-sheet {
+    width: 100%; margin: auto 0 0; max-height: 93vh; max-height: 93dvh;
+    border-radius: 22px 22px 0 0; padding-bottom: env(safe-area-inset-bottom);
+  }
+  .sheet-heading { padding: 14px 16px 12px; }
 }

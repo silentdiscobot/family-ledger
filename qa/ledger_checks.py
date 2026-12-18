@@ -103,8 +103,7 @@ class LedgerChecks(unittest.TestCase):
 
     def test_guest_pages_and_api(self):
         guest = ledger.app.test_client()
-        for url in ("/", "/admin", "/mobile"):
-            self.assertEqual(guest.get(url).status_code, 302)
+        self.assertEqual(guest.get("/admin").location, "/adminlogin")
         for url in ("/api/bootstrap", "/api/summary", "/api/transactions", "/api/export/transactions.csv"):
             self.assertEqual(guest.get(url).status_code, 401)
 
@@ -119,7 +118,7 @@ class LedgerChecks(unittest.TestCase):
 
     def test_form_login_routes(self):
         with patch.object(ledger, "make_captcha_code", return_value="TEST"):
-            for page, user, target in [("/login", "editor2", "/"), ("/adminlogin", "admin", "/admin")]:
+            for page, user, target in [("/login", "editor2", "/mobile"), ("/adminlogin", "admin", "/admin")]:
                 client = ledger.app.test_client()
                 form = client.get(page)
                 self.assertEqual(form.status_code, 200)
@@ -132,31 +131,44 @@ class LedgerChecks(unittest.TestCase):
                 self.assertEqual(r.location, target)
                 self.assertEqual(client.get(target).status_code, 200)
 
+    def test_admin_login_is_separate_from_family_api(self):
+        client = ledger.app.test_client()
+        with patch.object(ledger, "make_captcha_code", return_value="TEST"):
+            form = client.get("/adminlogin")
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', form.text)[1]
+            client.get("/captcha.svg")
+            result = client.post("/adminlogin", data=dict(username="editor2", password=self.password,
+                                                           _csrf=csrf, captcha="TEST"))
+        self.assertEqual(result.location, "/login")
+        self.assertEqual(client.get("/api/admin/bootstrap").status_code, 401)
+        api = client.post("/api/login", json=dict(username="admin", password=self.password))
+        self.assertEqual(api.status_code, 403)
+        self.assertNotIn("超级管理员", api.json["error"])
+
     def test_anonymous_background_requests_preserve_login(self):
         client = ledger.app.test_client()
         with patch.object(ledger, "make_captcha_code", return_value="TEST"):
-            page = client.get("/login")
+            page = client.get("/adminlogin")
             csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text)[1]
             client.get("/captcha.svg")
             self.assertEqual(client.get("/api/bootstrap").status_code, 401)
-            self.assertEqual(client.get("/records", follow_redirects=True).status_code, 200)
-            result = client.post("/login", data=dict(username="editor2", password=self.password,
+            self.assertEqual(client.get("/records").location, "/login")
+            result = client.post("/adminlogin", data=dict(username="admin", password=self.password,
                                                       _csrf=csrf, captcha="TEST"))
-            self.assertEqual(result.location, "/")
+            self.assertEqual(result.location, "/admin")
 
     def test_stale_login_form_recovers_without_authenticating(self):
-        for page in ("/login", "/adminlogin"):
-            client = ledger.app.test_client()
-            old_form = client.get(page)
-            token = re.search(r'name="_csrf" value="([^"]+)"', old_form.text)[1]
-            with patch.dict(ledger.app.config, SECRET_KEY=secrets.token_hex(32)), patch.object(ledger, "authenticate") as auth:
-                result = client.post(page, data={"_csrf": token}, follow_redirects=True)
-                auth.assert_not_called()
-                self.assertEqual(result.history[0].status_code, 303)
-                self.assertEqual(result.request.path, page)
-                self.assertEqual(result.mimetype, "text/html")
-                self.assertIn("登录页已更新", result.text)
-                self.assertNotEqual(re.search(r'name="_csrf" value="([^"]+)"', result.text)[1], token)
+        client = ledger.app.test_client()
+        old_form = client.get("/adminlogin")
+        token = re.search(r'name="_csrf" value="([^"]+)"', old_form.text)[1]
+        with patch.dict(ledger.app.config, SECRET_KEY=secrets.token_hex(32)), patch.object(ledger, "authenticate") as auth:
+            result = client.post("/adminlogin", data={"_csrf": token}, follow_redirects=True)
+            auth.assert_not_called()
+            self.assertEqual(result.history[0].status_code, 303)
+            self.assertEqual(result.request.path, "/adminlogin")
+            self.assertEqual(result.mimetype, "text/html")
+            self.assertIn("登录页已更新", result.text)
+            self.assertNotEqual(re.search(r'name="_csrf" value="([^"]+)"', result.text)[1], token)
 
     def test_idle_expiration(self):
         with self.c.session_transaction() as s:
@@ -206,14 +218,21 @@ class LedgerChecks(unittest.TestCase):
         count = self.scalar("SELECT count(*) FROM transactions WHERE household_id=2")
         self.assertEqual(count, 1, f"account-list delete returned {status}, remaining entries: {count}")
 
-    def test_pages_and_mobile_dispatch(self):
-        for slug in ("dashboard", "records", "entry", "budget", "accounts", "categories",
-                     "members", "recurring", "assets", "import-export"):
-            r = self.c.get("/" + slug)
-            self.assertIn(f'data-page="{slug}"', r.text)
-            self.assertIn(f'data-view="{slug}"', r.text)
-        self.assertIn("mobile.js", self.c.get("/", headers={"User-Agent": "iPhone"}).text)
-        self.assertIn("app.js", self.c.get("/?desktop=1", headers={"User-Agent": "iPhone"}).text)
+    def test_mobile_ledger_and_desktop_removal(self):
+        for path in ("/", "/mobile", "/home", "/dashboard", "/?desktop=1"):
+            page = self.c.get(path)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("mobile.js", page.text)
+            self.assertIn('data-module-target="home"', page.text)
+            self.assertNotIn("static/app.js", page.text)
+            bills = page.text.split('data-module="bills">', 1)[1].split('data-module="settings">', 1)[0]
+            for marker in ('id="mRecords"', 'data-export', 'id="mRecurringList"', 'id="mAssetList"'):
+                self.assertIn(marker, bills)
+            self.assertNotIn('data-subtab="overview"', page.text)
+            self.assertIn('id="mImportForm"', page.text.split('data-module="entry">', 1)[1].split('data-module="bills">', 1)[0])
+        self.assertEqual(self.c.get("/records").location, "/dashboard#records")
+        self.assertEqual(self.c.get("/static/app.js").status_code, 404)
+        self.assertEqual(self.c.get("/entry").status_code, 404)
 
     def test_round_trip_edit_and_delete(self):
         key = self.add()
@@ -238,6 +257,46 @@ class LedgerChecks(unittest.TestCase):
         self.assertEqual((s["income"], s["expense"], s["net"]), (100, 10, 90))
         self.assertEqual(sum(x["expense"] for x in s["memberTotals"]), 10)
         self.assertEqual(s["netWorth"], 70)
+
+    def test_statistics_periods_and_cross_year_week(self):
+        for day, value in [("2024-12-29", 40), ("2024-12-30", 1.21), ("2025-01-01", 2.07),
+                           ("2025-01-05", 5), ("2025-01-06", 10), ("2025-02-01", 8)]:
+            self.add(occurred_on=day, amount=value)
+        self.add(occurred_on="2025-01-01", type="income", amount=100, category_id=self.cats["工资"])
+        self.add(**dict(self.transfer, occurred_on="2025-01-01"))
+        for period, first, last, expense, count in [
+            ("year", "2025-01-01", "2025-12-31", 25.07, 6),
+            ("month", "2025-01-01", "2025-01-31", 17.07, 5),
+            ("week", "2024-12-30", "2025-01-05", 8.28, 5),
+            ("day", "2025-01-01", "2025-01-01", 2.07, 3)
+        ]:
+            with self.subTest(period=period):
+                query = {"period": period, "date": "2025-01-01"}
+                summary = self.c.get("/api/summary", query_string=query).json
+                self.assertEqual((summary["period"], summary["start"], summary["end"]), (period, first, last))
+                self.assertEqual((summary["income"], summary["expense"]), (100, expense))
+                self.assertEqual(summary["net"], round(100 - expense, 2))
+                self.assertEqual(len(summary["recent"]), count)
+                self.assertEqual(sum(x["expense"] for x in summary["memberTotals"]), expense)
+                self.assertEqual(sum(x["total"] for x in summary["categoryTotals"] if x["type"] == "expense"), expense)
+                self.assertTrue(all(first <= x["occurred_on"] <= last for x in summary["trend"]))
+                self.assertEqual(len(self.c.get("/api/transactions", query_string=query).json), count)
+                self.assertEqual(self.client("household_admin3").get("/api/summary", query_string=query).json["expense"], 0)
+        self.assertEqual(summary["periodNetWorth"], 56.72)
+        self.assertEqual(summary["netWorth"], 33.72)
+
+    def test_statistics_leap_day_and_bad_selectors(self):
+        self.add()
+        self.add(occurred_on="2024-03-01", amount=4)
+        for period in ("month", "day"):
+            result = self.c.get(f"/api/summary?period={period}&date=2024-02-29").json
+            self.assertEqual((result["end"], result["expense"]), ("2024-02-29", 10))
+        week = self.c.get("/api/summary?period=week&date=2024-02-29").json
+        self.assertEqual((week["start"], week["end"], week["expense"]), ("2024-02-26", "2024-03-03", 14))
+        for query in ["period=other", "period=day&date=2025-02-29", "period=year&date=9999-01-01",
+                      "period=week&date=invalid", "period=day&date=9999-12-31"]:
+            for path in ("/api/summary", "/api/transactions"):
+                self.assertEqual(self.c.get(path + "?" + query).status_code, 400)
 
     def test_search_and_inclusive_dates(self):
         self.add(occurred_on="2024-03-01")
