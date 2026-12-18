@@ -1,16 +1,13 @@
 html[data-page="home"] .topbar { display: none; }
 .bottom-tabs { grid-template-columns: repeat(5,minmax(0,1fr)); }
 .home-scene {
-  position:relative; isolation:isolate; overflow:hidden;
+  position:relative; overflow:hidden;
   width:min(100%,1100px); margin:0 auto;
   display:flex; flex-direction:column; align-items:center;
   padding:clamp(24px,5vh,62px) 14px 18px;
   min-height:calc(100svh - 110px);
   color:var(--text); text-align:center;
-  background:radial-gradient(ellipse at 5% 0%,#b0e7ee8f,transparent 48%),
-    radial-gradient(ellipse at 92% 5%,#bcdfffaa,transparent 48%),
-    linear-gradient(180deg,#e3f5fe 0%,#fbfefe 43%,#fff 84%);
-  border-radius:28px;
+  background:transparent;
 }
 .home-intro { position:relative; z-index:1; width:100%; }
 .home-date { display:block; color:#567786; font-size:12px; font-weight:650; letter-spacing:.12em; }
@@ -20,18 +17,22 @@ html[data-page="home"] .topbar { display: none; }
 .home-primary { display:flex; align-items:center; justify-content:space-between; gap:38px; min-width:166px; min-height:44px; padding:5px 6px 5px 20px; background:#fffffffa; border:1px solid #e1edf1; border-radius:100px; color:#245b6b; box-shadow:0 7px 24px #214d6410; font-size:14px; font-weight:650; cursor:pointer; }
 .home-primary span { display:grid; place-items:center; height:32px; width:32px; border:1px solid #b9e0ea; border-radius:50%; background:#d4edf5; color:#22799a; font-size:19px; }
 .home-stage { position:relative; display:grid; place-items:center; width:min(100%,680px); height:clamp(232px,37vh,390px); margin-top:10px; }
-.home-stage picture { position:absolute; inset:0; overflow:hidden; }
-.home-stage img { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); width:142%; max-width:none; height:100%; display:block; object-fit:contain; filter:brightness(1.035) contrast(1.19) saturate(.95); mix-blend-mode:multiply; mask-image:radial-gradient(ellipse 60% 60% at center,#000 58%,transparent 100%); }
-.home-orbit { position:absolute; left:3%; right:3%; top:65%; bottom:3%; border:1px solid #d5e3e8; border-radius:50%; transform:rotate(-5deg); }
-.home-carousel-indicators { display:flex; justify-content:center; gap:6px; margin-top:-3px; position:relative; }
-.home-carousel-indicators i { width:5px; height:5px; border-radius:99px; background:#c7dce1; transition:width .2s; }
-.home-carousel-indicators .is-current { width:19px; background:#249caa; }
+.home-image-filter { position:absolute; width:0; height:0; overflow:hidden; }
+.home-stage picture { position:absolute; inset:0; overflow:hidden; mix-blend-mode:multiply; }
+.home-stage img {
+  position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+  width:142%; max-width:none; height:100%; display:block; object-fit:contain;
+  /* Neutralize only the nearly white checkerboard, preserving the GIF's colored pixels. */
+  filter:url("#rabbit-matte");
+  -webkit-mask-image:radial-gradient(ellipse 63% 66% at center,#000 65%,transparent 100%);
+  mask-image:radial-gradient(ellipse 63% 66% at center,#000 65%,transparent 100%);
+}
 .home-actions { width:min(100%,420px); margin:16px 0 24px; }
 .home-shortcuts { display:flex; justify-content:space-evenly; gap:20px; }
 .home-link { display:grid; justify-items:center; align-content:center; gap:7px; min-height:64px; min-width:90px; padding:6px 14px; border:0; background:none; color:#274d5d; font:inherit; font-size:14px; font-weight:650; cursor:pointer; }
 .home-feature-icon { display:grid; place-items:center; width:28px; height:28px; color:#347f95; }
 .home-feature-icon svg { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
-.home-top { display:flex; justify-content:space-between; align-items:center; gap:10px; width:min(100%,520px); margin-top:auto; padding:13px 14px; border-top:1px solid #e5eff2; background:#ffffff9c; text-align:left; }
+.home-top { display:flex; justify-content:space-between; align-items:center; gap:10px; width:min(100%,520px); margin-top:auto; padding:13px 14px; border-top:1px solid #c6e3e9; background:transparent; text-align:left; }
 .home-greeting { display:flex; gap:10px; align-items:center; min-width:0; }
 .home-avatar { display:grid; place-items:center; flex:0 0 38px; height:38px; border-radius:50%; background:#e1f3f5; color:#176a77; font-weight:750; }
 .home-greeting > div { min-width:0; overflow-wrap:anywhere; }
@@ -54,7 +55,6 @@ html[data-page="home"] .topbar { display: none; }
  .home-stage { margin-top:3px; height:210px; }
  .home-actions { margin:8px 0; }
 }
-@media (prefers-reduced-motion:reduce) { .home-carousel-indicators i { transition:none; } }
 
 .module-title { margin: 0 0 14px; font-size: 26px; }
 .bill-tabs { grid-template-columns: repeat(4,minmax(0,1fr)); }

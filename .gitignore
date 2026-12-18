@@ -5,3 +5,4 @@ family_ledger.db
 family_ledger.db-*
 .DS_Store
 .env
+/data/

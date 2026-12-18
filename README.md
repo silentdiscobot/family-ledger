@@ -32,36 +32,42 @@ python app.py
 在项目目录构建镜像并启动容器：
 
 ```bash
-docker compose up -d --build
+docker build -t family-ledger:2.0 .
+docker compose up -d
 docker compose ps
 ```
 
 手机网页地址为 `http://服务器IP:5050/mobile`，管理员入口为 `http://服务器IP:5050/adminlogin`。
 
-容器使用 Gunicorn 提供 Web 服务，时区为 Asia/Shanghai，并安装中文 PDF 导出字体。SQLite 数据保存在命名卷 `ledger-data` 的 `/data/family_ledger.db` 中。重新构建镜像或重建容器时，账本数据会继续保留。请避免使用 `docker compose down -v` 删除数据卷。
+容器使用 Gunicorn 提供 Web 服务，时区为 Asia/Shanghai，并安装中文 PDF 导出字体。SQLite 数据默认保存在部署目录下的 `data/family_ledger.db`，挂载到容器的 `/data/family_ledger.db`。重新构建镜像或重建容器时，账本数据会继续保留。
 
 可以在项目目录的 `.env` 文件中配置以下环境变量：
 
 | 变量 | 用途 |
 | --- | --- |
 | `LEDGER_PORT` | 宿主机端口，默认 5050 |
+| `LEDGER_DATA_DIR` | 宿主机数据库目录，默认 `./data` |
 | `LEDGER_SECRET_KEY` | 持久化会话密钥，可使用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成 |
 | `LEDGER_ADMIN_PASSWORD` | 新数据库首次初始化的管理员密码，至少 12 位 |
 | `LEDGER_HTTPS` | HTTPS 反向代理部署时设置为 1，默认 0 |
 
 未指定初始密码时，可以使用 `docker compose logs ledger` 查看新数据库的首次启动信息。部署已有账本时，请在启动容器前迁移数据库。
 
-### 将已有账本迁移到首次部署的容器
+### 将已有账本迁移到挂载目录
 
-先停止旧服务并备份原数据库，把备份命名为 `family_ledger.db` 放在 Compose 文件旁。以下命令适用于 PowerShell 和常见 Linux Shell，会检查目标卷中是否已经存在数据库，避免覆盖现有账本：
+先停止旧服务并备份原数据库，将备份命名为 `family_ledger.db`，放入配置的宿主机数据库目录（默认 `./data`）。如果该目录已有账本，请先核对数据，避免覆盖。
+
+从旧版 Docker 命名卷迁移时，在重新创建容器之前停止原有服务，并复制原容器中的数据库。以下为 Linux Shell 示例，假设目标目录默认使用 `./data`：
 
 ```bash
-docker compose build
-docker compose run --rm --no-deps -v "${PWD}/family_ledger.db:/import/family_ledger.db:ro" --entrypoint python ledger -c "from pathlib import Path; import shutil; src=Path('/import/family_ledger.db'); dst=Path('/data/family_ledger.db'); assert src.is_file() and not dst.exists(), '源数据库不存在或目标数据库已存在'; shutil.copyfile(src, dst)"
+docker compose stop ledger
+mkdir -p data
+test ! -e data/family_ledger.db && docker compose cp ledger:/data/family_ledger.db data/family_ledger.db
+docker build -t family-ledger:2.0 .
 docker compose up -d
 ```
 
-升级镜像时，可使用 `docker compose up -d --build`。停止服务时使用 `docker compose down`。
+确认复制成功再启动新版容器。升级镜像时，重新执行 `docker build -t family-ledger:2.0 .` 后使用 `docker compose up -d`。停止服务时使用 `docker compose down`。
 
 ## 运行配置
 

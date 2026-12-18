@@ -534,5 +534,4 @@ setInterval(() => {
   if (document.hidden || reducedMotion.matches || ! $('[data-module="home"]').classList.contains("active")) return;
   rabbitIndex = rabbitIndex % 4 + 1;
   homeRabbit.src = "/static/home-rabbit-" + rabbitIndex + ".gif";
-  document.querySelectorAll(".home-carousel-indicators i").forEach((dot, index) => dot.classList.toggle("is-current", index === rabbitIndex - 1));
 }, 6000);

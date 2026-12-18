@@ -11,11 +11,22 @@
     {% endif %}
   </div>
   <div class="home-stage" aria-hidden="true">
-    <div class="home-orbit"></div>
+    <svg class="home-image-filter" width="0" height="0" aria-hidden="true" focusable="false">
+      <defs>
+        <filter id="rabbit-matte" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+          <feComponentTransfer in="SourceGraphic" result="lightChannels">
+            <feFuncR type="table" tableValues="0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1"/>
+            <feFuncG type="table" tableValues="0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1"/>
+            <feFuncB type="table" tableValues="0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1"/>
+          </feComponentTransfer>
+          <feColorMatrix in="lightChannels" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 1 1 0 -2" result="matte"/>
+          <feFlood flood-color="#fff" result="white"/>
+          <feComposite in="white" in2="matte" operator="in" result="lightMatte"/>
+          <feComposite in="lightMatte" in2="SourceGraphic" operator="over"/>
+        </filter>
+      </defs>
+    </svg>
     <picture><source media="(prefers-reduced-motion: reduce)" srcset="/static/home-rabbit-still.png"><img id="homeRabbit" src="/static/home-rabbit-1.gif" width="640" height="360" alt=""></picture>
-  </div>
-  <div class="home-carousel-indicators" aria-hidden="true">
-    {% for i in range(1,5) %}<i class="{{ 'is-current' if loop.first }}"></i>{% endfor %}
   </div>
   <div class="home-actions">
     <div class="home-shortcuts">
