@@ -274,54 +274,97 @@ function bindStatsCalendar(calendar, picker, openDay, notify) {
   });
 }
 
-// Place the labels in separate columns, in arc order, so even thin slices
-// can show their category and percentage without covering each other.
 function renderShareChart(chart, details, totals, money) {
-  const rows = totals.filter(row => row.type === "expense" && row.total > 0);
+  const rows = totals.filter(row => row.type === "expense" && row.total > 0).sort((a, b) => b.total - a.total);
   const total = rows.reduce((sum, row) => sum + Math.round(row.total * 100), 0);
   if (!total) {
     chart.innerHTML = '<p class="muted">该时段暂无支出</p>';
     details.replaceChildren();
     return;
   }
-  // Alternate large and small categories between the two sides of the ring.
-  // Keep the legend in descending order regardless of the drawing order.
   const slices = rows.map(row => {
     const fraction = Math.round(row.total * 100) / total;
     const percent = fraction < 0.001 ? "&lt;0.1%" : Number((fraction * 100).toFixed(1)) + "%";
     return { ...row, color: safeColor(row.color), fraction, percent };
   });
-  const order = slices.filter((_, i) => i % 2 === 0).reverse().concat(slices.filter((_, i) => i % 2 === 1));
+  const cx = 180, radius = 83, stroke = 28;
+  const outer = radius + stroke / 2;
+  // Alternate large and small labeled slices to keep the small callout heads apart.
+  const midpoint = Math.ceil(slices.length / 2);
+  const small = slices.slice(midpoint).reverse();
+  const drawingOrder = slices.slice(0, midpoint).flatMap((slice, index) => small[index] ? [slice, small[index]] : [slice]);
   let cursor = 0;
-  for (const slice of order) {
-    const angle = (cursor + slice.fraction / 2) * 2 * Math.PI;
-    Object.assign(slice, { start: cursor, x: Math.sin(angle), y: -Math.cos(angle) });
+  for (const slice of drawingOrder) {
+    slice.start = cursor;
+    slice.angle = 2 * Math.PI * (slices.length === 1 ? .25 : cursor + slice.fraction / 2);
     cursor += slice.fraction;
   }
-  const sides = [-1, 1].map(sign => slices.filter(s => (s.x < 0 ? -1 : 1) === sign).sort((a, b) => a.y - b.y));
-  const height = Math.max(212, Math.max(...sides.map(side => side.length)) * 39 + 12);
-  const cy = height / 2;
-  const ring = slices.map(s => `<circle cx="170" cy="${cy}" r="62" fill="none" stroke="${s.color}" stroke-width="32"
-    pathLength="100" stroke-dasharray="${100 * s.fraction} 100" stroke-dashoffset="${-100 * s.start}" transform="rotate(-90 170 ${cy})">
-    <title>${esc(s.category)} ${s.percent} · ${money.format(s.total)}</title></circle>`).join("");
-  const labels = sides.map((side, which) => {
-    const sign = which ? 1 : -1;
-    let previous = 20 - 39;
-    return side.map((s, index) => {
-      const y = Math.min(height - 20 - 39 * (side.length - index - 1), Math.max(previous + 39, cy + 81 * s.y));
-      previous = y;
+
+  // Route every leader horizontally to the same outside rail, then smoothly
+  // toward its vertically ordered label. Ordered endpoints cannot cross.
+  const railDistance = outer + 2, labelSpacing = 38;
+  function layoutCallouts(rotation) {
+    const positioned = slices.map(slice => {
+      const angle = slice.angle + rotation * Math.PI / 180;
+      const x = cx + Math.sin(angle) * outer;
+      return { slice, x, relativeY: -Math.cos(angle) * outer, side: x < cx ? -1 : 1 };
+    });
+    const groups = [-1, 1].map(side => positioned.filter(label => label.side === side).sort((a, b) => a.relativeY - b.relativeY));
+    const height = Math.max(260, (Math.max(...groups.map(group => group.length)) - 1) * labelSpacing + 58);
+    const cy = height / 2 + 16;
+    let score = 24 * Math.abs(groups[0].length - groups[1].length) + (height - 260) * 1.8;
+    for (const group of groups) {
+      let previous = -100;
+      group.forEach((label, index) => {
+        label.y = cy + label.relativeY;
+        const targetY = Math.max(24 + index * labelSpacing, previous + labelSpacing,
+          Math.min(label.y, height - 20 - (group.length - index - 1) * labelSpacing));
+        label.targetY = targetY;
+        previous = targetY;
+        score += railDistance - Math.abs(label.x - cx) + 1.7 * Math.abs(targetY - label.y);
+        if (index) score += 4 * Math.max(0, 8 - (label.y - group[index - 1].y));
+      });
+    }
+    return { rotation, groups, height, cy, score };
+  }
+  const layouts = Array.from({ length: 72 }, (_, index) => layoutCallouts(index * 5));
+  const { rotation, groups, height, cy } = layouts.reduce((best, layout) => layout.score < best.score ? layout : best);
+
+  const ring = drawingOrder.map(s => {
+    const length = 100 * s.fraction;
+    // Keep separators proportional on tiny slices so no category disappears.
+    const gap = slices.length === 1 ? 0 : Math.min(0.75, length * 0.15);
+    const offset = -(100 * s.start + gap / 2);
+    return `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="${s.color}" stroke-width="${stroke}"
+      pathLength="100" stroke-dasharray="${length - gap} 100" stroke-dashoffset="${offset}" transform="rotate(${rotation - 90} ${cx} ${cy})">
+      <title>${esc(s.category)} ${s.percent} · ${esc(money.format(s.total))}</title></circle>`;
+  }).join("");
+  const callouts = groups.map(labels => {
+    return labels.map(({ slice: s, x, y, side, targetY }) => {
+      const railX = cx + side * railDistance;
+      const tipX = cx + side * 115;
+      const curveMidX = (railX + tipX) / 2;
+      const labelX = cx + side * 119;
       const name = Array.from(s.category);
-      const label = name.length > 5 ? name.slice(0, 4).join("") + "…" : s.category;
-      const x = 170 + sign * 133;
-      const point = radius => (170 + s.x * radius) + "," + (cy + s.y * radius);
-      return `<g><title>${esc(s.category)} ${s.percent}</title>
-        <polyline points="${point(77)} ${point(81)} ${170 + sign * 81},${cy + s.y * 81} ${170 + sign * 99},${y}" fill="none" stroke="${s.color}" stroke-width="1.5"/>
-        <text x="${x}" y="${y - 2}">${esc(label)}</text><text x="${x}" y="${y + 14}" font-weight="750">${s.percent}</text></g>`;
+      const label = name.length > 4 ? name.slice(0, 3).join("") + "…" : s.category;
+      const dotRadius = Math.min(1.65, Math.PI * outer * s.fraction);
+      const lineWidth = Math.min(1.2, Math.max(.4, dotRadius));
+      return `<g class="share-callout" text-anchor="${side === 1 ? 'start' : 'end'}">
+        <title>${esc(s.category)} ${s.percent} · ${esc(money.format(s.total))}</title>
+        <path class="share-leader" d="M ${x} ${y} H ${railX} C ${curveMidX} ${y}, ${curveMidX} ${targetY}, ${tipX} ${targetY}" fill="none" stroke="${s.color}" stroke-width="${lineWidth}" stroke-linecap="round"/>
+        <circle class="share-leader-dot" cx="${x}" cy="${y}" r="${dotRadius}" fill="${s.color}" stroke="#fff" stroke-width="${Math.min(.55, dotRadius / 2)}"/>
+        <text class="share-callout-name" x="${labelX}" y="${targetY - 3}">${esc(label)}</text>
+        <text class="share-callout-percent" x="${labelX}" y="${targetY + 11}">${s.percent}</text>
+      </g>`;
     }).join("");
   }).join("");
-  chart.innerHTML = `<svg viewBox="0 0 340 ${height}" role="img" aria-label="支出比例，按分类显示占比" text-anchor="middle">
-    ${ring}${labels}<text x="170" y="${cy - 1}" font-size="23" font-weight="750">${rows.length}</text>
-    <text x="170" y="${cy + 18}" fill="#587792">支出分类</text></svg>`;
-  details.innerHTML = slices.map(s => `<div><i style="background:${s.color}"></i><span>${esc(s.category)}</span>
-    <span>${money.format(s.total)}</span><b>${s.percent}</b></div>`).join("");
+  chart.innerHTML = `<div class="share-donut" style="aspect-ratio:360 / ${height};--ring-center-y:${cy / height * 100}%">
+    <svg viewBox="0 0 360 ${height}" role="img" aria-label="各支出分类及其比例">
+      <circle cx="${cx}" cy="${cy}" r="${radius}" fill="none" stroke="#edf3f6" stroke-width="${stroke}"/>${ring}${callouts}
+    </svg>
+    <div class="share-center"><span>支出合计</span><strong>${esc(money.format(total / 100))}</strong></div>
+  </div>`;
+  details.innerHTML = `<div class="share-detail-head"><span>分类</span><span>支出金额</span><span>占比</span></div>` +
+    slices.map(s => `<div class="share-detail-row"><i style="background:${s.color}" aria-hidden="true"></i><span class="share-category">${esc(s.category)}</span>
+      <span class="share-amount">${esc(money.format(s.total))}</span><b class="share-percent">${s.percent}</b></div>`).join("");
 }

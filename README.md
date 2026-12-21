@@ -50,6 +50,9 @@ docker compose ps
 | `LEDGER_SECRET_KEY` | 持久化会话密钥，可使用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成 |
 | `LEDGER_ADMIN_PASSWORD` | 新数据库首次初始化的管理员密码，至少 12 位 |
 | `LEDGER_HTTPS` | HTTPS 反向代理部署时设置为 1，默认 0 |
+| `LEDGER_WECHAT_APP_ID` / `LEDGER_WECHAT_APP_SECRET` | 微信开放平台网站应用凭据，用于扫码登录 |
+| `LEDGER_WECHAT_OA_APP_ID` / `LEDGER_WECHAT_OA_APP_SECRET` | 可选，已开通网页授权的公众号凭据，用于微信内授权登录 |
+| `LEDGER_WECHAT_CALLBACK_URL` | 已获微信平台许可的 HTTPS 回调地址，路径为 `/login/wechat/callback` |
 
 未指定初始密码时，可以使用 `docker compose logs ledger` 查看新数据库的首次启动信息。部署已有账本时，请在启动容器前迁移数据库。
 
@@ -75,6 +78,12 @@ docker compose up -d
 - 未配置 `LEDGER_SECRET_KEY` 时，每次进程启动都会使用新的随机密钥，所有人需要重新登录。多进程环境应由密钥管理系统提供同一份高强度随机密钥。HTTPS 部署设置 `LEDGER_HTTPS=1`。
 - 网页登录和退出表单使用防伪令牌。API 登录接口返回的 `csrf` 需要和登录 Cookie 一起保存，后续写请求携带 `X-CSRF-Token` 头。超级管理员通过网页后台登录。
 - 停用家庭管理员会使其现有会话失效，保留账本。每个家庭须保留一名可用管理员。
+
+### 微信登录配置
+
+在 [微信开放平台](https://open.weixin.qq.com/) 申请网站应用并开通微信登录能力，将实际网站域名设为授权回调域。配置网站应用的 AppID、AppSecret 和完整回调地址（例如 `https://ledger.example.com/login/wechat/callback`）。生产环境应使用 HTTPS，并配置持久化 `LEDGER_SECRET_KEY` 和 `LEDGER_HTTPS=1`。Docker 部署可在 `.env` 中填写上述变量，本地运行可通过进程环境变量配置。AppSecret 只配置在服务端。
+
+如果还需要在微信内直接授权，可另外配置已开通网页授权的公众号 AppID、AppSecret，并在公众号平台配置网页授权域名。网站应用与公众号使用各自的 OpenID，首次授权时分别登录已有家庭账号进行绑定。解绑在「我的 → 家庭与成员 → 登录账号」中编辑当前账号完成，需验证当前密码。未配置微信应用时，微信登录页会提示暂未启用，账号登录仍可使用。
 
 ## 统计时间
 

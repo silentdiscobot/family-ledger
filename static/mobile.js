@@ -3,14 +3,13 @@ const state = {
   categories: [],
   members: [],
   budgets: [],
-  recurring: [],
-  assets: [],
   summary: null,
   records: [],
   currentUser: null,
   dayRecords: [],
   selectedDate: "",
 };
+const roleNames = { household_admin: "家庭管理员", editor: "可记账成员", viewer: "只读成员", super_admin: "超级管理员" };
 
 const money = new Intl.NumberFormat("zh-CN", {
   style: "currency",
@@ -29,6 +28,20 @@ function $(selector) {
 }
 
 function toast(message) {
+  const dialog = document.querySelector("dialog[open]");
+  if (dialog) {
+    let feedback = dialog.querySelector(".dialog-feedback");
+    if (!feedback) {
+      feedback = document.createElement("p");
+      feedback.className = "dialog-feedback";
+      feedback.setAttribute("role", "status");
+      dialog.append(feedback);
+      dialog.addEventListener("close", () => feedback.textContent = "");
+    }
+    feedback.textContent = message;
+    feedback.scrollIntoView({ block: "nearest" });
+    return;
+  }
   const el = $("#mobileToast");
   el.textContent = message;
   el.classList.add("show");
@@ -50,21 +63,44 @@ function typeText(type) {
 function renderRecords(selector, rows) {
   const el = $(selector);
   if (!el) return;
-  el.innerHTML =
-    rows
-      .map((item) => {
+  const days = new Map();
+  for (const item of rows) {
+    if (!days.has(item.occurred_on)) days.set(item.occurred_on, []);
+    days.get(item.occurred_on).push(item);
+  }
+  const editable = canEditTransactions();
+  el.innerHTML = Array.from(days, ([date, items]) => {
+    const totals = { income: 0, expense: 0 };
+    for (const item of items) {
+      if (item.type === "income" || item.type === "expense") {
+        totals[item.type] += Math.round(Number(item.amount) * 100);
+      }
+    }
+    const dateLabel = new Date(`${date}T00:00:00Z`).toLocaleDateString("zh-CN", {
+      year: "numeric", month: "long", day: "numeric", weekday: "short", timeZone: "UTC",
+    });
+    const dayTotals = Object.entries(totals).filter(([, total]) => total > 0)
+      .map(([type, total]) => `<span>${typeText(type)} <b class="${type}">${money.format(total / 100)}</b></span>`).join("");
+    const records = items.map((item) => {
         const sign = item.type === "income" ? "+" : item.type === "expense" ? "-" : "";
         const amountClass = item.type === "income" ? "income" : item.type === "expense" ? "expense" : "";
+        const category = item.category_name || (item.type === "transfer" ? "转账" : "未分类");
+        const account = item.type === "transfer" ? `${item.account_name} → ${item.to_account_name || ""}` : item.account_name;
+        const tag = editable ? "button" : "div";
         return `
-          <div class="list-item">
-            <span>${esc(item.category_name || (item.type === "transfer" ? "转账" : "未分类"))}<small>${esc(item.occurred_on)} · ${esc(item.account_name)}${item.type === "transfer" ? " → " + esc(item.to_account_name) : ""} · ${esc(item.member_name)} ${esc(item.note || "")}</small></span>
-            <strong class="${amountClass}">${sign}${money.format(item.amount)}</strong>
-            <button class="mini-edit" type="button" data-mobile-edit-menu-transaction="${item.id}">修改</button>
-            <button class="mini-danger" type="button" data-delete-transaction="${item.id}">删除</button>
-          </div>
+          <${tag} class="record-row" ${editable ? `type="button" data-mobile-edit-menu-transaction="${item.id}"` : ""}>
+            <span class="record-icon" style="--record-color:${safeColor(item.category_color)}" aria-hidden="true">${esc(item.type === "transfer" ? "⇄" : Array.from(category)[0])}</span>
+            <span class="record-main">
+              <strong>${esc(category)}</strong>
+              <small>${esc(account)} · ${esc(item.member_name)}</small>
+              ${item.note ? `<small class="record-note">${esc(item.note)}</small>` : ""}
+            </span>
+            <span class="record-value"><strong class="${amountClass}">${sign}${money.format(item.amount)}</strong>${editable ? '<span class="record-chevron" aria-hidden="true">›</span>' : ""}</span>
+          </${tag}>
         `;
-      })
-      .join("") || '<p class="muted">暂无数据。</p>';
+      }).join("");
+    return `<section class="records-day"><header class="records-day-head"><h3>${esc(dateLabel)}</h3><div class="records-day-totals">${dayTotals}</div></header>${records}</section>`;
+  }).join("") || '<p class="records-empty muted">暂无数据。</p>';
 }
 
 function renderBarList(selector, rows, labelKey, valueKey, colorKey = "color") {
@@ -117,8 +153,10 @@ function syncMobileEditFields() {
   const category = form.querySelector('[name="category_id"]');
   category.innerHTML = type === "transfer" ? '<option value="">转账</option>' : optionList(typedCategories(type));
   category.disabled = type === "transfer";
+  category.closest("label").hidden = type === "transfer";
   syncTransfer(form);
-  form.querySelector(".m-edit-to-account").classList.toggle("hidden", type !== "transfer");
+  form.elements.to_account_id.closest("label").hidden = type !== "transfer";
+  form.querySelector("[data-edit-account-title]").textContent = type === "transfer" ? "转出账户" : "账户";
 }
 
 function selectMobileTransactionForEdit(item, source) {
@@ -150,24 +188,25 @@ function selectMobileTransactionForEdit(item, source) {
   $("#mEditTransactionDialog").showModal();
 }
 
-function openCreateMobileDayTransaction() {
+function openCreateMobileDayTransaction(source = "calendar") {
   if (!canEditTransactions()) return;
   const form = $("#mEditTransactionForm");
   const field = (name) => form.querySelector(`[name="${name}"]`);
   form.reset();
   field("id").value = "";
   delete form.dataset.version;
-  form.dataset.source = "calendar";
+  form.dataset.source = source;
   field("type").value = "expense";
   field("account_id").innerHTML = optionList(state.accounts);
   field("to_account_id").innerHTML = optionList(state.accounts);
   field("member_id").innerHTML = optionList(state.members);
   syncMobileEditFields();
   if (state.currentUser?.member_id) field("member_id").value = state.currentUser.member_id;
-  field("occurred_on").value = state.selectedDate;
+  field("occurred_on").value = source === "calendar" ? state.selectedDate : localDay();
   $("#mTransactionFormTitle").textContent = "新增流水";
   $("#mManualEntryTitle").textContent = "手动记账";
-  $("#mDayTextEntrySection").classList.remove("hidden");
+  $("#mDayTextEntrySection").classList.toggle("hidden", source !== "calendar");
+  $("#mDayTextEntryForm").reset();
   form.querySelector('button[type="submit"]').textContent = "保存新增";
   $("#mDeleteEditingTransaction").classList.add("hidden");
   $("#mDayRecordsDialog").close();
@@ -181,7 +220,6 @@ function renderStats() {
   $("#mNet").textContent = money.format(state.summary.net);
   $("#mWorth").textContent = money.format(state.summary.periodNetWorth);
   renderShareChart($("#mPie"), $("#mLegend"), state.summary.categoryTotals, money);
-  renderBarList("#mCategoryBars", state.summary.categoryTotals.filter((row) => row.type === "expense"), "category", "total");
   renderBarList("#mMemberBars", state.summary.memberTotals.map((row) => ({ ...row, color: "#5eead4" })), "name", "expense");
   renderStatsCalendar($("#mDailyCalendar"), state.summary, money);
   renderRecords("#mRecent", state.summary.recent || []);
@@ -206,35 +244,31 @@ function renderSettings() {
   }).join("") || '<p class="muted">暂无预算</p>';
   $("#mCategoryList").innerHTML = ["expense", "income"].map(type => {
     const items = state.categories.filter(item => item.type === type);
+    const tag = canManage ? "button" : "div";
     return `<section class="category-group"><h3>${typeText(type)}分类 <small>${items.length}</small></h3>
-      <div class="category-grid">${items.map(item => `<div><i style="background:${safeColor(item.color)}" aria-hidden="true"></i>${esc(item.name)}</div>`).join("") || '<p class="muted">暂无分类</p>'}</div></section>`;
+      <div class="category-grid">${items.map(item => `<${tag} class="category-tile" ${canManage ? `type="button" data-family-open="editCategoryColor" data-category-id="${item.id}" aria-label="更换${esc(item.name)}的颜色"` : ""}><i style="background:${safeColor(item.color)}" aria-hidden="true"></i><span>${esc(item.name)}</span></${tag}>`).join("") || '<p class="muted">暂无分类</p>'}</div></section>`;
   }).join("");
   $("#familyMemberCount").textContent = state.members.length + " 位家庭成员";
-  const roleNames = { household_admin: "家庭管理员", editor: "可记账成员", viewer: "只读成员", super_admin: "超级管理员" };
   const admin = ["household_admin", "super_admin"].includes(state.currentUser.role);
   function familyRow(name, detail, button) {
-    return `<div class="family-row"><i aria-hidden="true">${esc(Array.from(name)[0] || "·")}</i><div><strong>${esc(name)}</strong><small>${esc(detail)}</small></div>${button}</div>`;
+    return `<div class="family-row"><i aria-hidden="true">${esc(Array.from(name)[0] || "·")}</i><div><strong>${esc(name)}</strong><small>${esc(detail)}</small></div><div class="family-row-actions">${button}</div></div>`;
   }
   $("#mMemberList").innerHTML = state.members.map(item => {
     const myself = item.id === state.currentUser.member_id;
     const remove = admin && !myself && !state.users.some(user => user.member_id === item.id)
-      ? `<button type="button" data-delete-member="${item.id}">移除</button>` : "";
-    return familyRow(item.name, item.role + (myself ? " · 我" : ""), remove);
+      ? `<button type="button" data-delete-member="${item.id}" aria-haspopup="dialog" aria-controls="familyRemovalDialog">移除</button>` : "";
+    const edit = admin || myself ? `<button class="manage-edit" type="button" data-family-open="editMember" data-member-id="${item.id}">编辑</button>` : "";
+    return familyRow(item.name, item.role + (myself ? " · 我" : ""), edit + remove);
   }).join("") || '<p class="muted">暂无成员</p>';
-  $("#mUserList").innerHTML = (state.users || []).map(item => {
+  const loginUsers = admin ? state.users : [state.currentUser];
+  $("#mUserList").innerHTML = loginUsers.map(item => {
+    const own = item.id === state.currentUser.id;
     const remove = admin && item.id !== state.currentUser.id && item.role !== "super_admin"
-      ? `<button type="button" data-delete-user="${item.id}">删除</button>` : "";
-    return familyRow(item.display_name, [item.username, item.member_name, roleNames[item.role]].filter(Boolean).join(" · "), remove);
+      ? `<button type="button" data-delete-user="${item.id}" aria-haspopup="dialog" aria-controls="familyRemovalDialog">删除</button>` : "";
+    const edit = item.role !== "super_admin" ? `<button class="manage-edit" type="button" data-family-open="editLogin" data-user-id="${item.id}">编辑</button>` : "";
+    return familyRow(item.display_name, [item.username, item.member_name, roleNames[item.role], own ? "当前账号" : "", item.enabled === 0 ? "已停用" : ""].filter(Boolean).join(" · "), edit + remove);
   }).join("") || '<p class="muted">暂无登录账号</p>';
-  $("#mRecurringList").innerHTML = state.recurring.map((item) => `<div class="list-item action-row"><span>${esc(item.name)}<small>每月 ${item.day_of_month} 日 · ${esc(item.category_name || "")} · ${esc(item.account_name)}</small></span><strong>${money.format(item.amount)}</strong><button data-generate-recurring="${item.id}">生成本月</button></div>`).join("") || '<p class="muted">暂无周期账单。</p>';
   const accountTotal = state.accounts.reduce((sum, item) => sum + item.balance, 0);
-  if ($("#mAssetValue")) {
-    $("#mAssetValue").textContent = money.format(state.summary?.assetTotal || 0);
-    $("#mLiabilityValue").textContent = money.format(state.summary?.liabilityTotal || 0);
-    $("#mAccountTotalValue").textContent = money.format(accountTotal);
-    $("#mAssetNetValue").textContent = money.format(state.summary?.netWorth || 0);
-  }
-  $("#mAssetList").innerHTML = state.assets.map((item) => `<div class="list-item"><span>${esc(item.name)}<small>${item.type === "asset" ? "资产" : "负债"}</small></span><strong>${money.format(item.amount)}</strong></div>`).join("") || '<p class="muted">暂无资产负债。</p>';
   $("#accountBalanceTotal").textContent = money.format(accountTotal);
   $("#accountCount").textContent = state.accounts.length + " 个账户";
   const accountTypes = { wallet: "电子钱包", debit: "银行卡", credit: "信用卡", cash: "现金" };
@@ -245,15 +279,15 @@ function renderSelects() {
   renderEntry(state);
   renderFilterChoices($("#mFilterForm"), state);
   $("#mBudgetCategory").innerHTML = optionList(typedCategories("expense"));
-  const recurringType = $("#mRecurringType")?.value || "expense";
-  $("#mRecurringCategory").innerHTML = optionList(typedCategories(recurringType));
-  $("#mRecurringAccount").innerHTML = optionList(state.accounts);
-  $("#mRecurringMember").innerHTML = optionList(state.members);
-
 }
 
 function renderAll() {
   document.querySelectorAll("[data-family-name]").forEach(el => el.textContent = state.household.name);
+  document.querySelectorAll("[data-profile-name]").forEach(el => el.textContent = state.currentUser.display_name);
+  document.querySelectorAll("[data-profile-avatar]").forEach(el => el.textContent = Array.from(state.currentUser.display_name)[0]);
+  document.querySelectorAll("[data-profile-username]").forEach(el => el.textContent = state.currentUser.username);
+  document.querySelectorAll("[data-profile-wechat-status]").forEach(el => el.hidden = !state.currentUser.wechat_bound);
+  document.querySelectorAll("[data-profile-identity]").forEach(el => el.textContent = `${state.currentUser.username} · ${roleNames[state.currentUser.role]}`);
   renderStats();
   renderSettings();
   renderSelects();
@@ -287,23 +321,6 @@ async function load() {
   await loadMobileRecords();
 }
 
-function bindPostForm(selector, path, success, mapper = (data) => data) {
-  const form = $(selector);
-  if (!form) return;
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(form).entries());
-    try {
-      await api(path, { method: "POST", body: JSON.stringify(mapper(data)) });
-      form.reset();
-      toast(success);
-      await load();
-    } catch (error) {
-      toast(error.message);
-    }
-  });
-}
-
 const moduleTabs = document.querySelectorAll(".bottom-tabs button");
 function showModule(target) {
   if (target === "settings") showSubview($('[data-module="settings"]'), "profile");
@@ -313,6 +330,7 @@ function showModule(target) {
     tab.setAttribute("aria-pressed", String(selected));
   });
   document.querySelectorAll(".module").forEach(view => view.classList.toggle("active", view.dataset.module === target));
+  if (target === "home") scheduleRabbit();
   window.scrollTo(0, 0);
 }
 moduleTabs.forEach(tab => tab.addEventListener("click", () => showModule(tab.dataset.moduleTarget)));
@@ -337,9 +355,6 @@ document.querySelectorAll("[data-subtab], [data-profile-back]").forEach(button =
 });
 if (location.hash === "#records") showModule("bills");
 
-$("#mRecurringType").addEventListener("change", event => {
-  $("#mRecurringCategory").innerHTML = optionList(typedCategories(event.currentTarget.value));
-});
 $("#mMonthInput").value = selectedMonth;
 $("#mMonthInput").addEventListener("change", async (event) => {
   selectedMonth = event.currentTarget.value || localDay().slice(0, 7);
@@ -347,19 +362,117 @@ $("#mMonthInput").addEventListener("change", async (event) => {
   await load().catch(error => toast(error.message));
 });
 
-bindPostForm("#mRecurringForm", "/api/recurring", "周期账单已添加", (data) => ({ ...data, active: true }));
-bindPostForm("#mAssetForm", "/api/assets", "资产负债已添加");
+$("[data-export-open]").addEventListener("click", () => $("#recordExportDialog").showModal());
+
+document.querySelectorAll("[data-entry-open]").forEach(button => button.addEventListener("click", () => {
+  if (!state.currentUser) return toast("正在加载账本，请稍后再试");
+  if (!canEditTransactions()) return;
+  document.getElementById(button.dataset.entryOpen).showModal();
+}));
+document.querySelectorAll(".entry-dialog").forEach(dialog => {
+  const busy = () => Boolean(dialog.querySelector('[type="submit"]:disabled'));
+  dialog.querySelector("[data-entry-close]").addEventListener("click", () => { if (!busy()) dialog.close(); });
+  dialog.addEventListener("cancel", event => { if (busy()) event.preventDefault(); });
+});
+
+const categoryColorForm = $("#mCategoryColorForm");
+function renderCategoryColorPreview() {
+  const color = safeColor(categoryColorForm.elements.color.value).toLowerCase();
+  categoryColorForm.querySelector("[data-category-color-swatch]").style.backgroundColor = color;
+  categoryColorForm.querySelector("[data-category-color-code]").textContent = color.toUpperCase();
+  categoryColorForm.querySelectorAll("[data-category-color]").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.categoryColor === color));
+  });
+}
+categoryColorForm.addEventListener("click", event => {
+  const swatch = event.target.closest("[data-category-color]");
+  if (!swatch) return;
+  categoryColorForm.elements.color.value = swatch.dataset.categoryColor;
+  renderCategoryColorPreview();
+});
+categoryColorForm.elements.color.addEventListener("input", renderCategoryColorPreview);
+categoryColorForm.elements.color.addEventListener("change", renderCategoryColorPreview);
+
+const categoryList = $("#mCategoryList");
+let categoryPress = null;
+function cancelCategoryPress() {
+  if (!categoryPress) return;
+  clearTimeout(categoryPress.timer);
+  categoryPress = null;
+}
+categoryList.addEventListener("pointerdown", event => {
+  const button = event.target.closest("button[data-category-id]");
+  if (!button || !event.isPrimary || event.button !== 0) return;
+  cancelCategoryPress();
+  categoryPress = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, timer: setTimeout(() => {
+    categoryPress = null;
+    if (button.isConnected && button.closest(".subview").classList.contains("active") && button.closest(".module").classList.contains("active")) button.click();
+  }, 450) };
+});
+document.addEventListener("pointermove", event => {
+  if (categoryPress?.pointerId === event.pointerId && Math.hypot(event.clientX - categoryPress.x, event.clientY - categoryPress.y) > 10) cancelCategoryPress();
+}, { passive: true });
+for (const type of ["pointerup", "pointercancel"]) {
+  document.addEventListener(type, event => { if (categoryPress?.pointerId === event.pointerId) cancelCategoryPress(); });
+}
+document.addEventListener("scroll", cancelCategoryPress, { passive: true, capture: true });
+categoryList.addEventListener("contextmenu", event => {
+  const button = event.target.closest("button[data-category-id]");
+  if (!button) return;
+  event.preventDefault();
+  cancelCategoryPress();
+  if (!$("#editCategoryColor").open) button.click();
+});
 
 document.addEventListener("click", event => {
     const button = event.target.closest("[data-family-open]");
     if (!button) return;
     const dialog = document.getElementById(button.dataset.familyOpen);
+    if (dialog.open) return;
     if (!state.currentUser) return toast("正在加载家庭资料，请稍后再试");
     const form = dialog.querySelector("form");
     form.reset();
     form.querySelector(".family-error").textContent = "";
+    delete form.dataset.targetId;
     if (dialog.id === "renameFamily") form.elements.name.value = state.household.name;
     if (dialog.id === "addLogin") form.elements.member_id.innerHTML = optionList(state.members);
+    if (dialog.id === "editCategoryColor") {
+      const item = state.categories.find(row => row.id === Number(button.dataset.categoryId));
+      if (!item || !canEditTransactions()) return toast("当前分类无法修改，请刷新后重试");
+      form.dataset.targetId = item.id;
+      form.elements.color.value = safeColor(item.color).toLowerCase();
+      form.querySelector("[data-category-color-name]").textContent = item.name;
+      form.querySelector("[data-category-color-type]").textContent = typeText(item.type) + "分类";
+      renderCategoryColorPreview();
+    }
+    if (dialog.id === "editMember") {
+      const item = state.members.find(row => row.id === Number(button.dataset.memberId));
+      if (!item) return toast("成员不存在，请刷新后重试");
+      const admin = ["household_admin", "super_admin"].includes(state.currentUser.role);
+      form.dataset.targetId = item.id;
+      form.elements.name.value = item.name;
+      form.elements.role.value = item.role;
+      form.elements.role.disabled = !admin;
+      form.querySelector("[data-admin-member-field]").hidden = !admin;
+    }
+    if (dialog.id === "editLogin") {
+      const id = Number(button.dataset.userId || state.currentUser.id);
+      const own = id === state.currentUser.id;
+      const item = own ? state.currentUser : state.users.find(row => row.id === id);
+      if (!item) return toast("账号不存在，请刷新后重试");
+      form.dataset.targetId = item.id;
+      form.elements.username.value = item.username;
+      form.elements.display_name.value = item.display_name;
+      form.elements.member_id.innerHTML = optionList(state.members);
+      form.elements.member_id.value = item.member_id;
+      form.elements.role.value = item.role;
+      form.querySelectorAll("[data-other-account-field]").forEach(label => { label.hidden = own; label.querySelector("select").disabled = own; });
+      form.querySelector("[data-own-account-field]").hidden = !own;
+      form.elements.current_password.disabled = !own;
+      const canUnlink = own && state.currentUser.wechat_bound;
+      form.querySelector("[data-wechat-binding-field]").hidden = !canUnlink;
+      form.elements.unlink_wechat.disabled = !canUnlink;
+    }
     if (dialog.id === "totalBudget") form.elements.amount.value = state.budgets.find(row => row.category_id === null)?.amount ?? "";
     if (dialog.id === "categoryBudget") {
       form.elements.category_id.innerHTML = optionList(typedCategories("expense"));
@@ -367,7 +480,9 @@ document.addEventListener("click", event => {
       form.elements.amount.value = state.budgets.find(row => String(row.category_id) === form.elements.category_id.value)?.amount ?? "";
     }
     dialog.showModal();
-    form.querySelector("input,select").focus();
+    if (dialog.id === "editCategoryColor") {
+      (form.querySelector('[data-category-color][aria-pressed="true"]') || form.querySelector("[data-category-color]")).focus({ preventScroll: true });
+    } else form.querySelector("input,select").focus();
 });
 $("#mBudgetCategory").addEventListener("change", event => {
   event.currentTarget.form.elements.amount.value = state.budgets.find(row => String(row.category_id) === event.currentTarget.value)?.amount ?? "";
@@ -376,10 +491,13 @@ const familyActions = {
   totalBudget: ["/api/budgets", "POST", "预算已保存"],
   categoryBudget: ["/api/budgets", "POST", "分类预算已保存"],
   addCategory: ["/api/categories", "POST", "分类已添加"],
+  editCategoryColor: ["/api/categories", "PATCH", "分类颜色已更新"],
   addAccount: ["/api/accounts", "POST", "账户已添加"],
   renameFamily: ["/api/household", "PATCH", "家庭名称已更新"],
   addMember: ["/api/members", "POST", "成员已添加"],
-  addLogin: ["/api/member-accounts", "POST", "登录账号已创建"]
+  addLogin: ["/api/member-accounts", "POST", "登录账号已创建"],
+  editLogin: ["/api/member-accounts", "PATCH", "登录账号已更新"],
+  editMember: ["/api/members", "PATCH", "家庭成员已更新"]
 };
 document.querySelectorAll(".family-dialog").forEach(dialog => {
   const form = dialog.querySelector("form");
@@ -395,9 +513,12 @@ document.querySelectorAll(".family-dialog").forEach(dialog => {
     close.disabled = submit.disabled = true;
     try {
       const data = Object.fromEntries(new FormData(form));
+      if (dialog.id === "editLogin" && data.password !== data.confirm_password) throw new Error("两次输入的新密码不一致");
+      if (dialog.id === "editLogin") delete data.confirm_password;
+      if (dialog.id === "editLogin" && data.unlink_wechat) data.unlink_wechat = true;
       if (path === "/api/budgets") data.month = selectedMonth;
       if (dialog.id === "addCategory" || dialog.id === "addAccount") data.color = "#38bdf8";
-      await api(path, { method, body: JSON.stringify(data) });
+      await api(form.dataset.targetId ? `${path}/${form.dataset.targetId}` : path, { method, body: JSON.stringify(data) });
     } catch (error) {
       const messages = { "username exists": "登录用户名已被使用", "password too short": "密码至少需要 12 位",
         "display name must be chinese": "显示名称需为 2 至 12 个汉字", "username must be english": "用户名需为 3 至 24 个英文字母" };
@@ -421,11 +542,14 @@ $("#mDayRecordsDialog").addEventListener("click", (event) => {
   if (editButton) selectMobileTransactionForEdit(state.dayRecords.find(row => row.id === Number(editButton.dataset.mobileEditTransaction)), "calendar");
   if (event.target.closest("[data-close-mobile-day-dialog]")) $("#mDayRecordsDialog").close();
 });
-$("#mAddDayTransaction").addEventListener("click", openCreateMobileDayTransaction);
+$("#mAddDayTransaction").addEventListener("click", () => openCreateMobileDayTransaction());
 $("#mDayTextEntryForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
+  if (editingTransactionBusy()) return;
   const text = new FormData(form).get("text") || "";
+  submit.disabled = true;
   try {
     await api("/api/text-transactions", { method: "POST", body: JSON.stringify({ text, occurred_on: state.selectedDate }) });
     form.reset();
@@ -435,30 +559,43 @@ $("#mDayTextEntryForm").addEventListener("submit", async (event) => {
     await openMobileDayRecords(state.selectedDate);
   } catch (error) {
     toast(error.message.includes("missing amount") ? "没有识别到金额" : error.message);
+  } finally {
+    submit.disabled = false;
   }
 });
 
+const editDialog = $("#mEditTransactionDialog");
+function editingTransactionBusy() {
+  return Boolean(editDialog.querySelector('[type="submit"]:disabled'));
+}
 $("#mEditTransactionDialog").addEventListener("click", (event) => {
-  if (event.target.closest("[data-close-mobile-edit-dialog]")) $("#mEditTransactionDialog").close();
+  if (event.target.closest("[data-close-mobile-edit-dialog]") && !editingTransactionBusy()) editDialog.close();
 });
+editDialog.addEventListener("cancel", event => { if (editingTransactionBusy()) event.preventDefault(); });
 
 $("#mEditTransactionForm").querySelector('[name="type"]').addEventListener("change", syncMobileEditFields);
 $("#mEditTransactionForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  const form = event.currentTarget;
+  const submit = form.querySelector('[type="submit"]');
+  if (editingTransactionBusy()) return;
+  const data = Object.fromEntries(new FormData(form).entries());
   const id = data.id;
   delete data.id;
-    if (id) data.version = event.currentTarget.dataset.version;
+  if (id) data.version = form.dataset.version;
+  submit.disabled = true;
   try {
     await api(id ? `/api/transactions/${id}` : "/api/transactions", { method: id ? "PATCH" : "POST", body: JSON.stringify(data) });
-    toast(id ? "流水已更新" : "流水已新增");
     $("#mEditTransactionDialog").close();
+    toast(id ? "流水已更新" : "流水已新增");
     const fromCalendar = $("#mEditTransactionForm").dataset.source === "calendar";
     if (fromCalendar) statsPicker.select(statsPicker.period, data.occurred_on, false);
     await load();
     if (fromCalendar) await openMobileDayRecords(data.occurred_on);
   } catch (error) {
     toast(error.message);
+  } finally {
+    submit.disabled = false;
   }
 });
 
@@ -481,10 +618,62 @@ async function deleteMobileTransaction(id) {
 }
 
 $("#mDeleteEditingTransaction").addEventListener("click", () => {
+  if (editingTransactionBusy()) return;
   deleteMobileTransaction($("#mEditTransactionForm").querySelector('[name="id"]').value);
 });
 
 bindRecordFilter($("#mFilterForm"), loadMobileRecords);
+
+const familyRemovalDialog = $("#familyRemovalDialog");
+const familyRemovalCancel = familyRemovalDialog.querySelector("[data-family-removal-cancel]");
+const familyRemovalConfirm = familyRemovalDialog.querySelector("[data-family-removal-confirm]");
+const familyRemovalError = familyRemovalDialog.querySelector(".family-error");
+let pendingFamilyRemoval;
+
+function confirmFamilyRemoval(button, isMember) {
+  const name = button.closest(".family-row").querySelector("strong").textContent;
+  const action = isMember ? "确认移除" : "确认删除";
+  pendingFamilyRemoval = {
+    path: isMember ? "/api/members/" + button.dataset.deleteMember : "/api/member-accounts/" + button.dataset.deleteUser,
+    action,
+    success: isMember ? "成员已移除" : "登录账号已删除",
+  };
+  $("#familyRemovalTitle").textContent = isMember ? "移除家庭成员" : "删除登录账号";
+  $("#familyRemovalMessage").textContent = isMember ? `确定移除家庭成员“${name}”？` : `确定删除“${name}”的登录账号？`;
+  $("#familyRemovalHint").textContent = isMember ? "移除后，该成员将从家庭成员列表中删除。" : "该账号将无法继续登录，家庭账本及成员记录仍会保留。";
+  familyRemovalConfirm.textContent = action;
+  familyRemovalError.textContent = "";
+  familyRemovalDialog.showModal();
+  familyRemovalCancel.focus();
+}
+
+familyRemovalCancel.addEventListener("click", () => familyRemovalDialog.close());
+familyRemovalDialog.addEventListener("cancel", event => {
+  if (familyRemovalConfirm.disabled) event.preventDefault();
+});
+familyRemovalDialog.addEventListener("close", () => {
+  if (!familyRemovalDialog.open) pendingFamilyRemoval = null;
+});
+familyRemovalConfirm.addEventListener("click", async () => {
+  if (!pendingFamilyRemoval || familyRemovalConfirm.disabled) return;
+  const { path, action, success } = pendingFamilyRemoval;
+  familyRemovalCancel.disabled = familyRemovalConfirm.disabled = true;
+  familyRemovalConfirm.textContent = "处理中…";
+  familyRemovalError.textContent = "";
+  try {
+    await api(path, { method: "DELETE" });
+  } catch (error) {
+    const messages = { "member in use": "该成员仍有关联流水，暂时无法移除。", "not found": "该记录已不存在，请刷新后重试。" };
+    familyRemovalError.textContent = messages[error.message] || error.message;
+    return;
+  } finally {
+    familyRemovalCancel.disabled = familyRemovalConfirm.disabled = false;
+    familyRemovalConfirm.textContent = action;
+  }
+  familyRemovalDialog.close();
+  toast(success);
+  await load().catch(() => toast(success + "，请刷新查看"));
+});
 
 document.addEventListener("click", async (event) => {
   const editTransactionButton = event.target.closest("[data-mobile-edit-menu-transaction]");
@@ -498,27 +687,9 @@ document.addEventListener("click", async (event) => {
     await deleteMobileTransaction(transactionButton.dataset.deleteTransaction);
     return;
   }
-  const recurring = event.target.closest("[data-generate-recurring]");
   const member = event.target.closest("[data-delete-member]");
   const user = event.target.closest("[data-delete-user]");
-  if (!recurring && !member && !user) return;
-  try {
-    if (recurring) {
-      await api("/api/recurring/" + recurring.dataset.generateRecurring + "/generate", {
-        method: "POST", body: JSON.stringify({ month: selectedMonth }),
-      });
-      toast("已生成本月流水");
-    } else {
-      const name = (member || user).closest(".family-row").querySelector("strong").textContent;
-      if (!window.confirm(member ? `确定移除家庭成员“${name}”？` : `确定删除“${name}”的登录账号？`)) return;
-      const path = member ? "/api/members/" + member.dataset.deleteMember : "/api/member-accounts/" + user.dataset.deleteUser;
-      await api(path, { method: "DELETE" });
-      toast("已删除");
-    }
-    await load();
-  } catch (error) {
-    toast(error.message);
-  }
+  if (member || user) confirmFamilyRemoval(member || user, Boolean(member));
 });
 
 bindEntry(load, toast);
@@ -526,12 +697,35 @@ bindExport(toast);
 bindTransfer($("#mEditTransactionForm"));
 load().catch(() => toast("加载失败，请重新登录"));
 
-// Rotate the four supplied GIFs while the home screen is visible.
+// Keep the small still image visible while the next animation loads.
 const homeRabbit = $("#homeRabbit");
+const stillRabbit = homeRabbit.getAttribute("src");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-let rabbitIndex = 1;
-setInterval(() => {
-  if (document.hidden || reducedMotion.matches || ! $('[data-module="home"]').classList.contains("active")) return;
-  rabbitIndex = rabbitIndex % 4 + 1;
-  homeRabbit.src = "/static/home-rabbit-" + rabbitIndex + ".gif";
-}, 6000);
+let rabbitIndex = 0;
+let rabbitTimer;
+let rabbitLoading = false;
+function scheduleRabbit() {
+  clearTimeout(rabbitTimer);
+  if (rabbitLoading || document.hidden || reducedMotion.matches || !$('[data-module="home"]').classList.contains("active")) return;
+  rabbitTimer = setTimeout(async () => {
+    rabbitLoading = true;
+    const index = rabbitIndex % 4 + 1;
+    const next = new Image();
+    next.src = `/static/home-rabbit-${index}-clear-v2.webp`;
+    try {
+      await next.decode();
+      if (!document.hidden && !reducedMotion.matches && $('[data-module="home"]').classList.contains("active")) {
+        homeRabbit.src = next.src;
+        rabbitIndex = index;
+      }
+    } catch { /* The current image stays visible if the animation cannot load. */ }
+    rabbitLoading = false;
+    scheduleRabbit();
+  }, rabbitIndex === 0 ? 800 : 6000);
+}
+document.addEventListener("visibilitychange", scheduleRabbit);
+reducedMotion.addEventListener("change", () => {
+  if (reducedMotion.matches) homeRabbit.src = stillRabbit;
+  scheduleRabbit();
+});
+scheduleRabbit();

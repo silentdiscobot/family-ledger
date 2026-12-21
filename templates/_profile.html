@@ -1,5 +1,21 @@
-<article class="profile-card" aria-label="用户信息">
-  <span class="profile-avatar" aria-hidden="true">{{ session.display_name[:1] }}</span>
-  <div><strong>{{ session.display_name }}</strong><small>用户名 · {{ session.username }}</small></div>
-  <dl><div><dt>家庭名称</dt><dd data-family-name>加载中…</dd></div><div><dt>身份</dt><dd>{{ {'viewer':'只读成员','editor':'记账成员','household_admin':'家庭管理员'}.get(session.role,'家庭成员') }}</dd></div></dl>
+<article class="profile-card profile-edit-banner" aria-label="用户信息">
+  <div class="profile-identity">
+    <span class="profile-avatar" data-profile-avatar aria-hidden="true">{{ session.display_name[:1] }}</span>
+    <div class="profile-identity-info">
+      <strong data-profile-name>{{ session.display_name }}</strong>
+      <small>用户名 · <span data-profile-username>{{ session.username }}</span></small>
+      <small data-profile-wechat-status hidden>已绑定微信登录</small>
+    </div>
+  </div>
+  <dl class="profile-facts">
+    <div>
+      <span class="profile-fact-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/></svg></span>
+      <div><dt>家庭名称</dt><dd data-family-name>{{ household_name }}</dd></div>
+    </div>
+    <div>
+      <span class="profile-fact-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 8 4v5c0 4.5-3.2 7.5-8 9-4.8-1.5-8-4.5-8-9V7Z"/><path d="m8.5 12 2.4 2.4 4.7-4.9"/></svg></span>
+      <div><dt>身份</dt><dd>{{ {'viewer':'只读成员','editor':'记账成员','household_admin':'家庭管理员'}.get(session.role,'家庭成员') }}</dd></div>
+    </div>
+  </dl>
+  <img class="profile-banner-rabbit" src="{{ url_for('static', filename='login-rabbit-coin-v1.png') }}" width="287" height="350" loading="lazy" alt="">
 </article>

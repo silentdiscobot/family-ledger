@@ -2,19 +2,48 @@
   {{ 'm' ~ name if mobile else (name[0] | lower) ~ name[1:] }}
 {%- endmacro %}
 <div class="compose{% if not mobile %} panel glass narrow{% endif %}">
-  <section class="entry-method{% if mobile %} panel{% endif %}">
-    <h2 id="textEntryTitle">文字记账</h2>
+  <section class="entry-method{% if mobile %} panel entry-hero{% endif %}">
+    {% if mobile %}
+    <div class="entry-hero-heading">
+      <div class="entry-hero-copy">
+        <h2 id="textEntryTitle">文字记账</h2>
+        <p>用一句话，记下今天的收支。</p>
+      </div>
+      <div class="entry-hero-art" aria-hidden="true">
+        <picture>
+          <source media="(prefers-reduced-motion: reduce)" srcset="{{ url_for('static', filename='login-rabbit-coin-v1.png') }}">
+          <img src="{{ url_for('static', filename='home-rabbit-4-clear-v2.webp') }}" width="640" height="360" alt="" loading="lazy">
+        </picture>
+      </div>
+    </div>
+    {% else %}<h2 id="textEntryTitle">文字记账</h2>{% endif %}
     <form id="{{ field_id('TextEntryForm') }}" class="{{ 'stack-form' if mobile else 'text-entry-form' }}"
           data-entry="text" aria-labelledby="textEntryTitle">
       <textarea name="text" rows="{{ 3 if mobile else 2 }}" required maxlength="500"
                 aria-label="记账内容" placeholder="例如：支付宝早餐一个鸡蛋3.5元"></textarea>
-      <button class="primary-btn" type="submit">识别并记录</button>
-      <p id="textEntryHint" class="muted" aria-live="polite">按今天的日期记入当前成员名下。识别时可能自动新增账户和分类。</p>
+      <button class="primary-btn" type="submit">{% if mobile %}<span class="entry-sparkle" aria-hidden="true">✦</span>{% endif %}识别并记录</button>
     </form>
   </section>
-
+  {% if mobile %}
+  <div class="entry-choice-grid">
+    <button type="button" class="entry-choice entry-choice-primary" data-entry-open="manualEntryDialog" aria-haspopup="dialog" aria-controls="manualEntryDialog">
+      <span class="entry-choice-art" aria-hidden="true"><img src="{{ url_for('static', filename='login-rabbit-coin-v1.png') }}" width="287" height="350" loading="lazy" alt=""></span>
+      <span class="entry-choice-copy"><strong>手动记账</strong><small>支出、收入、转账</small></span>
+    </button>
+    <button type="button" class="entry-choice entry-choice-import" data-entry-open="importEntryDialog" aria-haspopup="dialog" aria-controls="importEntryDialog">
+      <span class="entry-choice-art" aria-hidden="true"><img src="{{ url_for('static', filename='home-rabbit-still-clear-v2.png') }}" width="640" height="360" loading="lazy" alt=""></span>
+      <span class="entry-choice-copy"><strong>批量导入</strong><small>Excel / CSV 文件</small></span>
+    </button>
+  </div>
+  <dialog id="manualEntryDialog" class="entry-dialog entry-workflow-dialog manual-entry-dialog" aria-labelledby="manualEntryTitle">
+    <header class="entry-dialog-head entry-workflow-head">
+      <h2 id="manualEntryTitle">手动记账</h2>
+      <img src="{{ url_for('static', filename='login-rabbit-coin-v1.png') }}" width="287" height="350" loading="lazy" alt="">
+      <button type="button" data-entry-close aria-label="关闭">×</button>
+    </header>
+  {% endif %}
   <section class="entry-method{% if mobile %} panel{% endif %}">
-    <h2 id="manualEntryTitle">手动记账</h2>
+    {% if not mobile %}<h2 id="manualEntryTitle">手动记账</h2>{% endif %}
     <form id="{{ field_id('TransactionForm') }}" class="{{ 'stack-form' if mobile else 'entry-form' }}"
           data-entry="manual" aria-labelledby="manualEntryTitle">
       <div class="segmented" role="group" aria-label="交易类型">
@@ -22,7 +51,7 @@
         <label><input type="radio" name="type" value="{{ value }}" {{ 'checked' if loop.first }}><span>{{ title }}</span></label>
         {% endfor %}
       </div>
-      <label>金额<input name="amount" type="number" inputmode="decimal" min="0.01" max="100000000000" step="0.01" placeholder="0.00" required></label>
+      <label{% if mobile %} class="entry-amount"{% endif %}>金额<input name="amount" type="number" inputmode="decimal" min="0.01" max="100000000000" step="0.01" placeholder="0.00" required></label>
       <div class="form-row">
         <label>分类<select name="category_id" id="{{ field_id('CategorySelect') }}"></select></label>
         <label><span data-account-title>账户</span><select name="account_id" id="{{ field_id('AccountSelect') }}" required></select></label>
@@ -36,5 +65,6 @@
       <button class="primary-btn" type="submit">保存记录</button>
     </form>
   </section>
+  {% if mobile %}</dialog>{% endif %}
 </div>
 <p class="panel glass narrow" data-readonly hidden>当前账号只能查看流水，请联系家庭管理员开通记账权限。</p>

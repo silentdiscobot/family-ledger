@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hmac
+import json
 import secrets
 import time
 from decimal import Decimal, InvalidOperation
@@ -9,7 +10,10 @@ import random
 import re
 import sqlite3
 from datetime import date, datetime, timedelta
+from http.client import HTTPException
 from pathlib import Path
+from urllib.parse import urlencode, urlsplit
+from urllib.request import urlopen
 
 from flask import Flask, Response, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -27,6 +31,11 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("LEDGER_HTTPS") == "1",
     MAX_CONTENT_LENGTH=16 * 1024 * 1024,
+    WECHAT_APP_ID=os.environ.get("LEDGER_WECHAT_APP_ID", ""),
+    WECHAT_APP_SECRET=os.environ.get("LEDGER_WECHAT_APP_SECRET", ""),
+    WECHAT_OA_APP_ID=os.environ.get("LEDGER_WECHAT_OA_APP_ID", ""),
+    WECHAT_OA_APP_SECRET=os.environ.get("LEDGER_WECHAT_OA_APP_SECRET", ""),
+    WECHAT_CALLBACK_URL=os.environ.get("LEDGER_WECHAT_CALLBACK_URL", ""),
 )
 IDLE_TIMEOUT_SECONDS = 30 * 60
 CHINESE_NAME_RE = re.compile(r"^[\u4e00-\u9fff]{2,12}$")
@@ -134,12 +143,19 @@ def add_no_store_headers(response: Response) -> Response:
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
+    if (request.endpoint == "static" and response.status_code in (200, 304)
+            and re.fullmatch(r"home-rabbit-(?:still-clear-v2\.png|[1-4]-clear-v2\.webp)|login-rabbit-coin-v1\.png",
+                             (request.view_args or {}).get("filename", ""))):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        response.headers.pop("Pragma", None)
+        response.headers.pop("Expires", None)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "same-origin"
     response.headers["X-Frame-Options"] = "DENY"
+    form_targets = "'self' https://open.weixin.qq.com" if request.endpoint in {"login", "wechat_start"} else "'self'"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-        "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        f"object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action {form_targets}"
     )
     return response
 
@@ -276,6 +292,15 @@ def init_db() -> None:
     db.execute("CREATE INDEX IF NOT EXISTS ledger_dates ON transactions(household_id,occurred_on,id)")
     db.execute("CREATE TABLE IF NOT EXISTS login_failures (source TEXT, at INTEGER)")
     db.execute("CREATE INDEX IF NOT EXISTS login_times ON login_failures(at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS wechat_identities (
+        app_id TEXT NOT NULL, openid TEXT NOT NULL, user_id INTEGER NOT NULL,
+        PRIMARY KEY (app_id, openid), UNIQUE (app_id, user_id),
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS wechat_login_requests (
+        token TEXT PRIMARY KEY, provider TEXT NOT NULL, app_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL, openid TEXT
+    )""")
     ensure_default_household(db)
 
     if db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0:
@@ -559,7 +584,7 @@ def session_timeout_response() -> Response:
 
 
 def is_open_endpoint() -> bool:
-    return request.endpoint in {"login", "adminlogin", "api_login", "captcha", "favicon", "static"}
+    return request.endpoint in {"login", "adminlogin", "api_login", "wechat_start", "wechat_callback", "captcha", "favicon", "static"}
 
 
 @app.context_processor
@@ -579,6 +604,8 @@ def check_csrf():
     if not token or not secrets.compare_digest(token.encode(), session.get("csrf", "").encode()):
         if request.endpoint in {"login", "adminlogin"}:
             return redirect(url_for(request.endpoint, expired=1), code=303)
+        if request.endpoint == "wechat_start":
+            return redirect(url_for("login", method="wechat", wechat_error="expired"), code=303)
         return forbidden("页面已失效，请刷新后重试")
     return None
 
@@ -714,11 +741,119 @@ def authenticate(username, password):
     return user, 200
 
 
+WECHAT_LOGIN_ERRORS = {
+    "expired": "微信授权已失效，请重新发起登录。",
+    "cancelled": "微信授权已取消，请重新尝试。",
+    "unavailable": "当前环境尚未配置可用的微信登录。",
+    "browser": "请在微信内打开此页面进行授权，或使用账号登录。",
+    "failed": "微信授权失败，请稍后重试。",
+    "disabled": "该微信关联的家庭账号目前不可用，请联系家庭管理员。",
+}
+
+
+def wechat_provider(kind=None):
+    callback = app.config["WECHAT_CALLBACK_URL"].strip()
+    try:
+        target = urlsplit(callback)
+    except ValueError:
+        return None
+    if (target.scheme != "https" or not target.hostname or target.username or target.password
+            or target.path != "/login/wechat/callback" or target.query or target.fragment):
+        return None
+    providers = {
+        "web": ("WECHAT_APP_ID", "WECHAT_APP_SECRET", "snsapi_login", "https://open.weixin.qq.com/connect/qrconnect"),
+        "oa": ("WECHAT_OA_APP_ID", "WECHAT_OA_APP_SECRET", "snsapi_base", "https://open.weixin.qq.com/connect/oauth2/authorize"),
+    }
+    if kind is None:
+        if "micromessenger" in request.user_agent.string.lower() and wechat_provider("oa"):
+            kind = "oa"
+        else:
+            kind = "web"
+    if kind not in providers:
+        return None
+    id_key, secret_key, scope, endpoint = providers[kind]
+    app_id, app_secret = app.config[id_key].strip(), app.config[secret_key].strip()
+    if not app_id or not app_secret:
+        return None
+    return dict(kind=kind, app_id=app_id, secret=app_secret, callback=callback, scope=scope, endpoint=endpoint)
+
+
+def pending_wechat_binding():
+    token = session.get("wechat_bind_token")
+    if not token:
+        return None
+    grant = one("SELECT * FROM wechat_login_requests WHERE token=? AND openid IS NOT NULL AND expires_at>?",
+                (token, int(time.time())))
+    if not grant:
+        return None
+    provider = wechat_provider(grant["provider"])
+    return grant if provider and provider["app_id"] == grant["app_id"] else None
+
+
+def wechat_login_user(user_id):
+    return one("""SELECT u.* FROM users u JOIN households h ON h.id=u.household_id
+                  JOIN members m ON m.id=u.member_id AND m.household_id=u.household_id
+                  WHERE u.id=? AND u.enabled=1 AND u.change_password=0
+                  AND u.role IN ('household_admin','editor','viewer')""", (user_id,))
+
+
+def exchange_wechat_code(provider, code):
+    query = urlencode({"appid": provider["app_id"], "secret": provider["secret"], "code": code,
+                       "grant_type": "authorization_code"})
+    try:
+        with urlopen("https://api.weixin.qq.com/sns/oauth2/access_token?" + query, timeout=10) as response:
+            body = json.loads(response.read(65536))
+    except (OSError, ValueError, HTTPException):
+        return None
+    if not isinstance(body, dict) or body.get("errcode") or not body.get("access_token"):
+        return None
+    openid = body.get("openid")
+    return openid if isinstance(openid, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", openid) else None
+
+
+def bind_wechat_account(user):
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    grant = pending_wechat_binding()
+    current = wechat_login_user(user["id"])
+    if not grant or not current or current["auth_version"] != user["auth_version"]:
+        db.rollback()
+        return "微信授权或账号状态已变化，请重新登录。"
+    existing = one("SELECT user_id FROM wechat_identities WHERE app_id=? AND openid=?", (grant["app_id"], grant["openid"]))
+    other = one("SELECT openid FROM wechat_identities WHERE app_id=? AND user_id=?", (grant["app_id"], user["id"]))
+    if existing and existing["user_id"] != user["id"]:
+        db.rollback()
+        return "该微信已关联其他账号，请使用原账号登录。"
+    if other and other["openid"] != grant["openid"]:
+        db.rollback()
+        return "该家庭账号已关联另一个微信，请先在我的账号中解除绑定。"
+    if not existing:
+        db.execute("INSERT INTO wechat_identities(app_id,openid,user_id) VALUES(?,?,?)",
+                   (grant["app_id"], grant["openid"], user["id"]))
+    db.execute("DELETE FROM wechat_login_requests WHERE token=?", (grant["token"],))
+    db.commit()
+    return ""
+
+
+def render_family_login(error="", method="account"):
+    provider = wechat_provider()
+    binding = pending_wechat_binding() if method == "wechat" else None
+    return render_template("login.html", error=error, login_method=method, wechat_binding=bool(binding),
+                           wechat_mode=provider["kind"] if provider else "",
+                           wechat_requires_app=not provider and bool(wechat_provider("oa")))
+
+
 def login_form(admin_page):
     error = ""
     change = False
+    bind_requested = not admin_page and request.method == "POST" and request.form.get("bind_wechat") == "1"
+    method = "wechat" if not admin_page and (request.args.get("method") == "wechat" or bind_requested) else "account"
     if request.method == "GET" and request.args.get("expired") == "1":
         error = "登录页已更新，请重新输入账号、密码和验证码。"
+    if not admin_page and request.method == "GET" and method == "wechat":
+        error = WECHAT_LOGIN_ERRORS.get(request.args.get("wechat_error"), error)
+    if bind_requested and not pending_wechat_binding():
+        return render_family_login(WECHAT_LOGIN_ERRORS["expired"], "wechat")
     if request.method == "POST":
         code = request.form.get("captcha", "").strip().upper()
         expected = session.pop("captcha_digest", "")
@@ -734,7 +869,9 @@ def login_form(admin_page):
             elif admin_page and user["role"] != "super_admin":
                 return redirect(url_for("login"))
             else:
-                if user["change_password"]:
+                if bind_requested and user["change_password"]:
+                    error = "请先使用账号登录并完成密码更新。"
+                elif user["change_password"]:
                     replacement = request.form.get("new_password", "")
                     if request.remote_addr not in ("127.0.0.1", "::1"):
                         return forbidden("升级后请先从服务器本机登录并修改管理员密码")
@@ -751,15 +888,81 @@ def login_form(admin_page):
                         if not updated.rowcount:
                             return redirect(url_for(request.endpoint))
                         user["auth_version"] += 1
+                if not error and bind_requested:
+                    error = bind_wechat_account(user)
                 if not error:
                     set_login_session(user)
                     return redirect(url_for("admin" if admin_page else "mobile"))
-    return render_template("admin_login.html" if admin_page else "login.html", error=error, change=change)
+    if admin_page:
+        return render_template("admin_login.html", error=error, change=change)
+    return render_family_login(error, method)
 
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
     return login_form(False)
+
+
+@app.post("/login/wechat")
+def wechat_start():
+    provider = wechat_provider()
+    if not provider:
+        reason = "browser" if wechat_provider("oa") else "unavailable"
+        return redirect(url_for("login", method="wechat", wechat_error=reason), code=303)
+    token = secrets.token_hex(32)
+    now = int(time.time())
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    db.execute("DELETE FROM wechat_login_requests WHERE expires_at<=?", (now,))
+    for key in ("wechat_state", "wechat_bind_token"):
+        if previous := session.pop(key, None):
+            db.execute("DELETE FROM wechat_login_requests WHERE token=?", (previous,))
+    db.execute("INSERT INTO wechat_login_requests(token,provider,app_id,expires_at) VALUES(?,?,?,?)",
+               (token, provider["kind"], provider["app_id"], now + 600))
+    db.commit()
+    session["wechat_state"] = token
+    query = urlencode({"appid": provider["app_id"], "redirect_uri": provider["callback"], "response_type": "code",
+                       "scope": provider["scope"], "state": token})
+    return redirect(provider["endpoint"] + "?" + query + "#wechat_redirect", code=303)
+
+
+@app.get("/login/wechat/callback")
+def wechat_callback():
+    state = request.args.get("state", "")
+    expected = session.get("wechat_state", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", state) or not expected or not hmac.compare_digest(state, expected):
+        return redirect(url_for("login", method="wechat", wechat_error="expired"))
+    session.pop("wechat_state", None)
+    db = get_db()
+    db.execute("BEGIN IMMEDIATE")
+    attempt = one("SELECT * FROM wechat_login_requests WHERE token=? AND openid IS NULL AND expires_at>?",
+                  (state, int(time.time())))
+    db.execute("DELETE FROM wechat_login_requests WHERE token=?", (state,))
+    db.commit()
+    provider = wechat_provider(attempt["provider"]) if attempt else None
+    if not provider or provider["app_id"] != attempt["app_id"]:
+        return redirect(url_for("login", method="wechat", wechat_error="expired"))
+    code = request.args.get("code", "")
+    if not code or len(code) > 256:
+        return redirect(url_for("login", method="wechat", wechat_error="cancelled"))
+    openid = exchange_wechat_code(provider, code)
+    if not openid:
+        return redirect(url_for("login", method="wechat", wechat_error="failed"))
+    db.execute("BEGIN IMMEDIATE")
+    identity = one("SELECT user_id FROM wechat_identities WHERE app_id=? AND openid=?", (provider["app_id"], openid))
+    if identity:
+        user = wechat_login_user(identity["user_id"])
+        db.commit()
+        if not user:
+            return redirect(url_for("login", method="wechat", wechat_error="disabled"))
+        set_login_session(user)
+        return redirect(url_for("mobile"))
+    bind_token = secrets.token_hex(32)
+    db.execute("INSERT INTO wechat_login_requests(token,provider,app_id,expires_at,openid) VALUES(?,?,?,?,?)",
+               (bind_token, provider["kind"], provider["app_id"], int(time.time()) + 600, openid))
+    db.commit()
+    session["wechat_bind_token"] = bind_token
+    return redirect(url_for("login", method="wechat"))
 
 
 @app.route("/adminlogin", methods=["GET", "POST"])
@@ -847,7 +1050,9 @@ def adminlogout():
 def mobile():
     if is_super_admin():
         return redirect(url_for("admin"))
+    family = one("SELECT name FROM households WHERE id=?", (current_household_id(),))
     return render_template("mobile.html", username=session.get("display_name"), home_day=date.today(),
+                           household_name=family["name"],
                            initial_module="stats" if request.path == "/dashboard" else "home")
 
 
@@ -881,6 +1086,7 @@ def bootstrap():
                 "member_id": session.get("member_id"),
                 "household_id": household_id,
                 "role": current_role(),
+                "wechat_bound": bool(one("SELECT user_id FROM wechat_identities WHERE user_id=?", (session["user_id"],))),
             },
             "users": rows(
                 """
@@ -1302,6 +1508,23 @@ def categories():
     return jsonify({"id": cur.lastrowid}), 201
 
 
+@app.patch("/api/categories/<int:category_id>")
+def update_category_color(category_id):
+    if not can_write_data():
+        return forbidden()
+    data = payload()
+    if "color" not in data:
+        raise InvalidInput("请选择分类颜色")
+    color = color_value(data)
+    db = get_db()
+    updated = db.execute("UPDATE categories SET color=? WHERE id=? AND household_id=?",
+                         (color, category_id, current_household_id()))
+    if not updated.rowcount:
+        return jsonify(error="分类不存在"), 404
+    db.commit()
+    return jsonify(ok=True, color=color)
+
+
 @app.route("/api/members", methods=["POST"])
 def members():
     if not is_household_admin():
@@ -1336,6 +1559,28 @@ def delete_member(member_id: int):
     db.execute("DELETE FROM members WHERE id = ? AND household_id = ?", (member_id, household_id))
     db.commit()
     return jsonify({"ok": True})
+
+
+@app.patch("/api/members/<int:member_id>")
+def update_member(member_id):
+    admin = is_household_admin()
+    if not admin and member_id != session["member_id"]:
+        return forbidden()
+    household_id = current_household_id()
+    member = one("SELECT * FROM members WHERE id=? AND household_id=?", (member_id, household_id))
+    if not member:
+        return jsonify(error="成员不存在"), 404
+    data = payload()
+    if not admin and "role" in data:
+        return forbidden()
+    name = text_value(data.get("name", member["name"]), "成员名称")
+    role = data.get("role", member["role"])
+    if role not in ("管理员", "成员", "只读"):
+        raise InvalidInput("成员角色无效")
+    db = get_db()
+    db.execute("UPDATE members SET name=?, role=? WHERE id=? AND household_id=?", (name, role, member_id, household_id))
+    db.commit()
+    return jsonify(ok=True)
 
 
 @app.route("/api/member-accounts", methods=["POST"])
@@ -1374,6 +1619,63 @@ def member_accounts():
         return jsonify({"error": "username exists"}), 409
     db.commit()
     return jsonify({"id": cur.lastrowid}), 201
+
+
+@app.patch("/api/member-accounts/<int:user_id>")
+def update_member_account(user_id):
+    own_account = user_id == session["user_id"]
+    if not own_account and not is_household_admin():
+        return forbidden()
+    household_id = current_household_id()
+    user = one("SELECT * FROM users WHERE id=? AND household_id=?", (user_id, household_id))
+    if not user:
+        return jsonify(error="账号不存在"), 404
+    if user["role"] == "super_admin":
+        return forbidden()
+    data = payload()
+    if own_account and ("role" in data or "member_id" in data):
+        return forbidden()
+    unlink_wechat = data.get("unlink_wechat", False)
+    if not isinstance(unlink_wechat, bool):
+        raise InvalidInput("微信绑定操作无效")
+    if unlink_wechat and not own_account:
+        return forbidden()
+    username = text_value(data.get("username", user["username"]), "登录用户名")
+    display_name = text_value(data.get("display_name", user["display_name"]), "显示名称")
+    if username != user["username"] and not valid_english_username(username):
+        return jsonify(error="username must be english"), 400
+    if display_name != user["display_name"] and not valid_chinese_name(display_name):
+        return jsonify(error="display name must be chinese"), 400
+    if one("SELECT id FROM users WHERE username=? AND id<>?", (username, user_id)):
+        return jsonify(error="username exists"), 409
+    role = data.get("role", user["role"])
+    if role not in ("viewer", "editor", "household_admin"):
+        raise InvalidInput("账号权限无效")
+    if user["role"] == "household_admin" and role != "household_admin" and not another_admin(household_id, user_id):
+        return jsonify(error="家庭必须保留一位可用管理员"), 409
+    member_id = integer(data.get("member_id", user["member_id"]), "成员")
+    if not one("SELECT id FROM members WHERE id=? AND household_id=?", (member_id, household_id)):
+        return jsonify(error="成员不存在"), 404
+    password = data.get("password", "")
+    if not isinstance(password, str) or (password and (not password.strip() or not 12 <= len(password) <= 128)):
+        raise InvalidInput("新密码长度需为 12 至 128 位")
+    if own_account and (password or username != user["username"] or unlink_wechat):
+        current_password = data.get("current_password")
+        if not isinstance(current_password, str) or len(current_password) > 128 or not check_password_hash(user["password_hash"], current_password):
+            raise InvalidInput("当前密码不正确")
+    version_change = bool(password or username != user["username"] or role != user["role"] or member_id != user["member_id"] or unlink_wechat)
+    password_hash = generate_password_hash(password) if password else user["password_hash"]
+    db = get_db()
+    if unlink_wechat:
+        db.execute("DELETE FROM wechat_identities WHERE user_id=?", (user_id,))
+    db.execute("""UPDATE users SET username=?, display_name=?, password_hash=?, member_id=?, role=?,
+                    change_password=?, auth_version=auth_version+? WHERE id=? AND household_id=?""",
+               (username, display_name, password_hash, member_id, role, 0 if password else user["change_password"],
+                int(version_change), user_id, household_id))
+    db.commit()
+    if own_account:
+        session.update(username=username, display_name=display_name, auth_version=user["auth_version"] + int(version_change))
+    return jsonify(ok=True)
 
 
 @app.route("/api/member-accounts/<int:user_id>", methods=["DELETE"])

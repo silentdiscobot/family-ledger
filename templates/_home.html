@@ -1,7 +1,9 @@
 <div class="home-scene">
   <div class="home-intro">
     <time class="home-date" datetime="{{ home_day.isoformat() }}">{{ home_day.month }} 月 {{ home_day.day }} 日 · 星期{{ '一二三四五六日'[home_day.weekday()] }}</time>
-    <h1 class="home-headline"><em data-family-name>家庭名称</em><br>家庭账本</h1>
+    <h1 class="home-headline"><span class="home-welcome">欢迎访问</span><span class="home-name">兜乐兔账本</span></h1>
+    <p class="home-english" lang="en">DollaTU</p>
+    <p class="home-slogan">兜里有数，生活有乐!</p>
   </div>
   <div class="home-cta">
     {% if session.get('role') == 'viewer' %}
@@ -11,22 +13,7 @@
     {% endif %}
   </div>
   <div class="home-stage" aria-hidden="true">
-    <svg class="home-image-filter" width="0" height="0" aria-hidden="true" focusable="false">
-      <defs>
-        <filter id="rabbit-matte" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
-          <feComponentTransfer in="SourceGraphic" result="lightChannels">
-            <feFuncR type="table" tableValues="0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1"/>
-            <feFuncG type="table" tableValues="0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1"/>
-            <feFuncB type="table" tableValues="0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1"/>
-          </feComponentTransfer>
-          <feColorMatrix in="lightChannels" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 1 1 0 -2" result="matte"/>
-          <feFlood flood-color="#fff" result="white"/>
-          <feComposite in="white" in2="matte" operator="in" result="lightMatte"/>
-          <feComposite in="lightMatte" in2="SourceGraphic" operator="over"/>
-        </filter>
-      </defs>
-    </svg>
-    <picture><source media="(prefers-reduced-motion: reduce)" srcset="/static/home-rabbit-still.png"><img id="homeRabbit" src="/static/home-rabbit-1.gif" width="640" height="360" alt=""></picture>
+    <picture><img id="homeRabbit" src="{{ url_for('static', filename='home-rabbit-still-clear-v2.png') }}" width="640" height="360" fetchpriority="high" alt=""></picture>
   </div>
   <div class="home-actions">
     <div class="home-shortcuts">
@@ -35,7 +22,7 @@
     </div>
   </div>
   <header class="home-top">
-    <div class="home-greeting"><span class="home-avatar" aria-hidden="true">{{ session.display_name[:1] }}</span><div><strong>{{ session.display_name }}</strong><small>{{ session.username }} · {{ {'viewer':'只读成员','editor':'记账成员','household_admin':'家庭管理员'}.get(session.role,'家庭成员') }}</small></div></div>
+    <div class="home-greeting"><span class="home-avatar" data-profile-avatar aria-hidden="true">{{ session.display_name[:1] }}</span><div><strong data-profile-name>{{ session.display_name }}</strong><small data-profile-identity>{{ session.username }} · {{ {'viewer':'只读成员','editor':'记账成员','household_admin':'家庭管理员'}.get(session.role,'家庭成员') }}</small></div></div>
     <button type="button" class="home-profile-link" data-home-target="settings" aria-label="进入我的">我的 <span aria-hidden="true">›</span></button>
   </header>
 </div>

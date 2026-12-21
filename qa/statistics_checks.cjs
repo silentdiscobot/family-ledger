@@ -39,20 +39,85 @@ test("calendar keys keep matching day numbers separate and exclude transfers", (
   assert.equal(days.get("2024-02-01").expense, 700);
 });
 
-test("share chart labels all expense categories including small slices and clears empty periods", () => {
+test("share chart annotates every expense category including tiny slices", () => {
   const chart = {}, legend = { replaceChildren() { this.innerHTML = ""; } };
   const totals = Array.from({ length: 9 }, (_, i) => ({
     category: "分类" + i, type: "expense", total: i === 0 ? 100 : 0.01
   }));
   totals.push({ type: "income", category: "工资", total: 999 });
   stats.renderShareChart(chart, legend, totals, { format: String });
-  for (let i = 0; i < 9; i++) assert.ok(chart.innerHTML.includes(">分类" + i + "</text>"));
-  assert.ok(chart.innerHTML.includes("&lt;0.1%"));
-  assert.ok(chart.innerHTML.includes("99.9%"));
+  for (let i = 0; i < 9; i++) assert.ok(legend.innerHTML.includes(">分类" + i + "</span>"));
+  assert.ok(legend.innerHTML.includes("&lt;0.1%"));
+  assert.ok(legend.innerHTML.includes("99.9%"));
+  assert.ok(chart.innerHTML.includes("支出合计"));
+  assert.ok(chart.innerHTML.includes("100.08"));
+  assert.ok(chart.innerHTML.includes('class="share-callout"'));
+  assert.ok(chart.innerHTML.includes('class="share-callout-percent"'));
+  assert.equal((chart.innerHTML.match(/class="share-callout"/g) || []).length, 9);
   assert.ok(!legend.innerHTML.includes("工资"));
   stats.renderShareChart(chart, legend, [], { format: String });
   assert.ok(chart.innerHTML.includes("暂无支出"));
   assert.equal(legend.innerHTML, "");
+});
+
+test("share chart renders a continuous ring for a single expense category", () => {
+  const chart = {}, legend = {};
+  stats.renderShareChart(chart, legend, [{ category: "餐饮", type: "expense", total: 12.34 }], { format: String });
+  assert.ok(chart.innerHTML.includes('stroke-dasharray="100 100"'));
+  assert.ok(chart.innerHTML.includes('class="share-callout-name"'));
+  assert.ok(legend.innerHTML.includes("100%"));
+  assert.ok(legend.innerHTML.includes("12.34"));
+});
+
+test("share chart balances all callouts across the ring", () => {
+  const chart = {}, legend = {};
+  const amounts = [42.6, 21.9, 14.7, 10.8, 7.2, 2.1, .7];
+  stats.renderShareChart(chart, legend, amounts.map((total, i) => ({ category: "分类" + i, type: "expense", total })), { format: String });
+  const left = (chart.innerHTML.match(/class="share-callout" text-anchor="end"/g) || []).length;
+  const right = (chart.innerHTML.match(/class="share-callout" text-anchor="start"/g) || []).length;
+  assert.equal(left + right, amounts.length);
+  assert.ok(Math.abs(left - right) <= 1);
+});
+
+test("clustered expense slices use separate ordered leader heads and smooth noncrossing paths", () => {
+  const chart = {}, legend = {};
+  const amounts = [54.3, 17.6, 13.4, 5.1, 2.9, 2.4, 1.8, 1.5, 1];
+  stats.renderShareChart(chart, legend, amounts.map((total, i) => ({ category: "分类" + i, type: "expense", total })), { format: String });
+  const leaders = [...chart.innerHTML.matchAll(/class="share-leader" d="([^"]+)"/g)].map(match =>
+    match[1].match(/-?\d+(?:\.\d+)?/g).map(Number));
+  assert.equal(leaders.length, amounts.length);
+  assert.equal((chart.innerHTML.match(/class="share-leader-dot"/g) || []).length, amounts.length);
+  assert.ok(!chart.innerHTML.includes("<polyline"));
+  for (const side of [-1, 1]) {
+    const group = leaders.filter(points => Math.sign(points[2] - 180) === side);
+    assert.ok(group.length >= 2);
+    for (let index = 0; index < group.length; index++) {
+      // All horizontal segments stop at one rail; the curve starts and ends
+      // at ordered heights with matching horizontal tangents.
+      const [x, y, rail, c1x, c1y, c2x, c2y, tip, targetY] = group[index];
+      assert.equal(c1y, y);
+      assert.equal(c2y, targetY);
+      assert.equal(c1x, c2x);
+      assert.ok((rail - x) * side >= 0);
+      assert.ok((tip - rail) * side > 0);
+      if (index) {
+        assert.ok(y > group[index - 1][1]);
+        assert.ok(targetY - group[index - 1][8] >= 37.999);
+      }
+    }
+  }
+});
+
+test("share chart expands vertically rather than dropping annotations for many categories", () => {
+  const chart = {}, legend = {};
+  const rows = Array.from({ length: 24 }, (_, i) => ({ category: "分类" + i, type: "expense", total: i + 1 }));
+  stats.renderShareChart(chart, legend, rows, { format: String });
+  assert.equal((chart.innerHTML.match(/class="share-callout"/g) || []).length, rows.length);
+  const height = Number(chart.innerHTML.match(/viewBox="0 0 360 (\d+)"/)[1]);
+  assert.ok(height > 260);
+  for (const match of chart.innerHTML.matchAll(/class="share-callout-percent" x="[^"]+" y="([\d.]+)"/g)) {
+    assert.ok(Number(match[1]) < height);
+  }
 });
 
 test("picker offers complete months, leap days and cross-year weeks", () => {

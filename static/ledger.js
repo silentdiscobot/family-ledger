@@ -259,6 +259,8 @@ function renderEntry(state) {
 function bindEntry(refresh, notify) {
   const manual = document.querySelector('[data-entry="manual"]');
   const textForm = document.querySelector('[data-entry="text"]');
+  const successDialog = document.querySelector("#textEntrySuccessDialog");
+  let successTimer;
   manual.querySelectorAll("[name=type]").forEach(radio => radio.addEventListener("change", () => updateEntryKind(manual)));
   bindTransfer(manual);
   for (const form of [manual, textForm]) {
@@ -271,16 +273,20 @@ function bindEntry(refresh, notify) {
       try {
         const path = isText ? "/api/text-transactions" : "/api/transactions";
         const data = Object.fromEntries(new FormData(form));
-        const result = await api(path, { method: "POST", body: JSON.stringify(data) });
+        await api(path, { method: "POST", body: JSON.stringify(data) });
         form.reset();
-        if (isText) {
-          document.querySelector("#textEntryHint").textContent =
-            "已保存 " + [result.account, result.category, result.note, "¥" + Number(result.amount).toFixed(2)].filter(Boolean).join(" · ");
-        } else {
+        if (!isText) {
           manual.elements.occurred_on.value = localDay();
           updateEntryKind(manual);
         }
-        notify("已保存这笔记录");
+        form.closest("dialog")?.close();
+        if (isText && successDialog) {
+          clearTimeout(successTimer);
+          if (!successDialog.open) successDialog.showModal();
+          successTimer = setTimeout(() => successDialog.close(), 2000);
+        } else {
+          notify("已保存这笔记录");
+        }
         await refresh().catch(() => notify("已保存，请刷新页面查看"));
       } catch (error) {
         notify(error.message === "missing amount" ? "请在文字中写明金额" : error.message);
@@ -436,7 +442,7 @@ function enforceRole(user) {
   document.querySelectorAll(".compose, [data-import-panel]").forEach(el => el.hidden = user.role === "viewer");
   document.querySelectorAll("[data-readonly]").forEach(el => el.hidden = user.role !== "viewer");
   if (user.role === "viewer") {
-    document.querySelectorAll("form[id]:not(#filterForm):not(#mFilterForm), [data-edit-menu-transaction], [data-mobile-edit-menu-transaction], [data-delete-transaction], [data-generate], [data-generate-recurring]")
+    document.querySelectorAll("form[id]:not(#filterForm):not(#mFilterForm):not(#mLoginEditForm):not(#mMemberEditForm), [data-edit-menu-transaction], [data-mobile-edit-menu-transaction], [data-delete-transaction], [data-generate], [data-generate-recurring]")
       .forEach(el => el.hidden = true);
   }
 }

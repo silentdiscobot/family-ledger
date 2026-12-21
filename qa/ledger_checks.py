@@ -5,6 +5,7 @@ including product decisions to review. No requests go to a running service.
 """
 import csv
 import io
+import json
 import random
 import re
 import secrets
@@ -18,9 +19,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from docx import Document
 from openpyxl import load_workbook
+from PIL import Image, ImageChops, ImageSequence
 
 import app as ledger
 
@@ -107,6 +110,23 @@ class LedgerChecks(unittest.TestCase):
         for url in ("/api/bootstrap", "/api/summary", "/api/transactions", "/api/export/transactions.csv"):
             self.assertEqual(guest.get(url).status_code, 401)
 
+    def test_category_color_updates_household_statistics(self):
+        self.add()
+        category = self.cats["餐饮"]
+        endpoint = f"/api/categories/{category}"
+        self.assertEqual(self.client("viewer2").patch(endpoint, json={"color": "#ec4899"}).status_code, 403)
+        foreign = self.scalar("SELECT min(id) FROM categories WHERE household_id=3")
+        self.assertEqual(self.c.patch(f"/api/categories/{foreign}", json={"color": "#ec4899"}).status_code, 404)
+        self.assertEqual(self.c.patch(endpoint, json={"color": "red"}).status_code, 400)
+        self.assertEqual(self.c.patch(endpoint, json={}).status_code, 400)
+        self.assertEqual(self.client("editor2").patch(endpoint, json={"color": "#ec4899"}).status_code, 200)
+        categories = self.c.get("/api/bootstrap").json["categories"]
+        self.assertEqual(next(row for row in categories if row["id"] == category)["color"], "#ec4899")
+        summary = self.summary()
+        expense = next(row for row in summary["categoryTotals"] if row["category"] == "餐饮")
+        self.assertEqual(expense["color"], "#ec4899")
+        self.assertEqual(expense["total"], 10)
+
     def test_api_login_logout(self):
         client = ledger.app.test_client()
         r = client.post("/api/login", json={"username": "editor2", "password": self.password})
@@ -123,6 +143,12 @@ class LedgerChecks(unittest.TestCase):
                 form = client.get(page)
                 self.assertEqual(form.status_code, 200)
                 csrf = re.search(r'name="_csrf" value="([^"]+)"', form.text)[1]
+                if page == "/login":
+                    self.assertIn("/static/login-rabbit-coin-v1.png", form.text)
+                    with closing(client.get("/static/login-rabbit-coin-v1.png")) as mascot:
+                        self.assertEqual(mascot.status_code, 200)
+                        self.assertEqual(mascot.mimetype, "image/png")
+                        self.assertIn("immutable", mascot.headers["Cache-Control"])
                 self.assertEqual(client.get("/captcha.svg").mimetype, "image/svg+xml")
                 icon = client.get("/favicon.ico")
                 self.assertEqual(icon.status_code, 204)
@@ -144,6 +170,144 @@ class LedgerChecks(unittest.TestCase):
         api = client.post("/api/login", json=dict(username="admin", password=self.password))
         self.assertEqual(api.status_code, 403)
         self.assertNotIn("超级管理员", api.json["error"])
+
+    def test_wechat_login_unconfigured_keeps_account_login(self):
+        with patch.dict(ledger.app.config, WECHAT_APP_ID="", WECHAT_APP_SECRET="", WECHAT_OA_APP_ID="", WECHAT_OA_APP_SECRET="", WECHAT_CALLBACK_URL=""):
+            client = ledger.app.test_client()
+            page = client.get("/login?method=wechat")
+            self.assertIn("微信登录暂未启用", page.text)
+            self.assertIn("账号登录", page.text)
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text)[1]
+            response = client.post("/login/wechat", data={"_csrf": csrf})
+            self.assertIn("wechat_error=unavailable", response.location)
+            self.assertIn("name=\"username\"", client.get("/login?method=account").text)
+
+    def test_wechat_website_authorization_binding_and_login(self):
+        config = dict(WECHAT_APP_ID="wx-test-web", WECHAT_APP_SECRET="test-secret", WECHAT_CALLBACK_URL="https://ledger.example.test/login/wechat/callback")
+        token = json.dumps({"access_token": "mock-token", "openid": "test-openid", "scope": "snsapi_login"}).encode()
+        with patch.dict(ledger.app.config, config), patch.object(ledger, "make_captcha_code", return_value="TEST"), \
+                patch.object(ledger, "urlopen", side_effect=lambda *args, **kwargs: io.BytesIO(token)) as exchange:
+            client = ledger.app.test_client()
+            page = client.get("/login?method=wechat")
+            self.assertIn("开启微信扫码", page.text)
+            self.assertNotIn(config["WECHAT_APP_SECRET"], page.text)
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text)[1]
+            self.assertEqual(client.post("/login/wechat", data={"_csrf": "wrong"}).status_code, 303)
+            start = client.post("/login/wechat", data={"_csrf": csrf})
+            authorization = urlsplit(start.location)
+            query = parse_qs(authorization.query)
+            self.assertEqual(authorization.netloc, "open.weixin.qq.com")
+            self.assertEqual(authorization.path, "/connect/qrconnect")
+            self.assertEqual(query["scope"], ["snsapi_login"])
+            self.assertEqual(query["redirect_uri"], [config["WECHAT_CALLBACK_URL"]])
+            self.assertNotIn(config["WECHAT_APP_SECRET"], start.location)
+            state = query["state"][0]
+            wrong = client.get("/login/wechat/callback?code=mock&state=" + "f" * 64)
+            self.assertIn("wechat_error=expired", wrong.location)
+            exchange.assert_not_called()
+            callback = client.get("/login/wechat/callback", query_string={"code": "mock-code", "state": state})
+            self.assertIn("method=wechat", callback.location)
+            self.assertEqual(exchange.call_count, 1)
+            token_url = urlsplit(exchange.call_args.args[0])
+            self.assertEqual(token_url.netloc, "api.weixin.qq.com")
+            self.assertEqual(token_url.path, "/sns/oauth2/access_token")
+            self.assertEqual(parse_qs(token_url.query)["code"], ["mock-code"])
+            replay = client.get("/login/wechat/callback", query_string={"code": "mock-code", "state": state})
+            self.assertIn("wechat_error=expired", replay.location)
+            self.assertEqual(exchange.call_count, 1)
+            binding = client.get(callback.location)
+            self.assertIn("微信授权成功", binding.text)
+            self.assertIn('name="bind_wechat"', binding.text)
+            bind_csrf = re.search(r'name="_csrf" value="([^"]+)"', binding.text)[1]
+            client.get("/captcha.svg")
+            bound = client.post("/login?method=wechat", data={"username": "editor2", "password": self.password,
+                                "captcha": "TEST", "_csrf": bind_csrf, "bind_wechat": "1"})
+            self.assertEqual(bound.location, "/mobile")
+            bootstrap = client.get("/api/bootstrap").json
+            self.assertEqual(bootstrap["currentUser"]["household_id"], 2)
+            self.assertTrue(bootstrap["currentUser"]["wechat_bound"])
+            self.assertEqual(self.scalar("SELECT count(*) FROM wechat_identities"), 1)
+            another = ledger.app.test_client()
+            page = another.get("/login?method=wechat")
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text)[1]
+            start = another.post("/login/wechat", data={"_csrf": csrf})
+            state = parse_qs(urlsplit(start.location).query)["state"][0]
+            callback = another.get("/login/wechat/callback", query_string={"code": "next-code", "state": state})
+            self.assertEqual(callback.location, "/mobile")
+            self.assertEqual(another.get("/api/bootstrap").json["currentUser"]["username"], "editor2")
+
+    def test_wechat_official_account_only_inside_wechat(self):
+        config = dict(WECHAT_OA_APP_ID="wx-test-oa", WECHAT_OA_APP_SECRET="oa-secret", WECHAT_APP_ID="wx-test-web",
+                      WECHAT_APP_SECRET="web-secret", WECHAT_CALLBACK_URL="https://ledger.example.test/login/wechat/callback")
+        with patch.dict(ledger.app.config, config):
+            client = ledger.app.test_client()
+            page = client.get("/login?method=wechat", headers={"User-Agent": "Mozilla/5.0 MicroMessenger/8.0"})
+            self.assertIn("微信授权登录", page.text)
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text)[1]
+            start = client.post("/login/wechat", data={"_csrf": csrf}, headers={"User-Agent": "MicroMessenger/8.0"})
+            parts = urlsplit(start.location)
+            self.assertEqual(parts.path, "/connect/oauth2/authorize")
+            self.assertEqual(parse_qs(parts.query)["scope"], ["snsapi_base"])
+            self.assertEqual(parse_qs(parts.query)["appid"], ["wx-test-oa"])
+            with patch.dict(ledger.app.config, WECHAT_APP_ID="", WECHAT_APP_SECRET=""):
+                outside = client.get("/login?method=wechat", headers={"User-Agent": "Mozilla/5.0"})
+                self.assertIn("请在微信内打开", outside.text)
+                self.assertNotIn("尚未配置", outside.text)
+
+    def test_wechat_disabled_identity_cannot_login_or_rebind(self):
+        uid = self.scalar("SELECT id FROM users WHERE username='editor2'")
+        with self.db:
+            self.db.execute("INSERT INTO wechat_identities(app_id,openid,user_id) VALUES(?,?,?)", ("wx-test-web", "linked-openid", uid))
+            self.db.execute("UPDATE users SET enabled=0 WHERE id=?", (uid,))
+        with patch.dict(ledger.app.config, WECHAT_APP_ID="wx-test-web", WECHAT_APP_SECRET="test-secret",
+                        WECHAT_CALLBACK_URL="https://ledger.example.test/login/wechat/callback"), \
+                patch.object(ledger, "exchange_wechat_code", return_value="linked-openid"):
+            client = ledger.app.test_client()
+            page = client.get("/login?method=wechat")
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text)[1]
+            start = client.post("/login/wechat", data={"_csrf": csrf})
+            state = parse_qs(urlsplit(start.location).query)["state"][0]
+            callback = client.get("/login/wechat/callback", query_string={"code": "mock", "state": state})
+            self.assertIn("wechat_error=disabled", callback.location)
+            self.assertNotIn('name="bind_wechat"', client.get(callback.location).text)
+            self.assertEqual(client.get("/api/bootstrap").status_code, 401)
+
+    def test_wechat_binding_cannot_claim_identity_bound_concurrently(self):
+        config = dict(WECHAT_APP_ID="wx-test-web", WECHAT_APP_SECRET="test-secret", WECHAT_CALLBACK_URL="https://ledger.example.test/login/wechat/callback")
+        with patch.dict(ledger.app.config, config), patch.object(ledger, "make_captcha_code", return_value="TEST"), \
+                patch.object(ledger, "exchange_wechat_code", return_value="race-openid"):
+            client = ledger.app.test_client()
+            page = client.get("/login?method=wechat")
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text)[1]
+            start = client.post("/login/wechat", data={"_csrf": csrf})
+            state = parse_qs(urlsplit(start.location).query)["state"][0]
+            callback = client.get("/login/wechat/callback", query_string={"code": "mock", "state": state})
+            binding = client.get(callback.location)
+            self.assertIn('name="bind_wechat"', binding.text)
+            uid = self.scalar("SELECT id FROM users WHERE username='editor3'")
+            with self.db:
+                self.db.execute("INSERT INTO wechat_identities(app_id,openid,user_id) VALUES(?,?,?)", ("wx-test-web", "race-openid", uid))
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', binding.text)[1]
+            client.get("/captcha.svg")
+            result = client.post("/login?method=wechat", data={"username": "editor2", "password": self.password,
+                                "captcha": "TEST", "_csrf": csrf, "bind_wechat": "1"})
+            self.assertIn("该微信已关联其他账号", result.text)
+            self.assertEqual(client.get("/api/bootstrap").status_code, 401)
+            self.assertEqual(self.scalar("SELECT user_id FROM wechat_identities WHERE openid='race-openid'"), uid)
+
+    def test_wechat_unlink_requires_own_password(self):
+        uid = self.scalar("SELECT id FROM users WHERE username='editor2'")
+        with self.db:
+            self.db.execute("INSERT INTO wechat_identities(app_id,openid,user_id) VALUES(?,?,?)", ("wx-test", "openid", uid))
+        owner = self.client("editor2")
+        other_session = self.client("editor2")
+        endpoint = f"/api/member-accounts/{uid}"
+        self.assertEqual(self.c.patch(endpoint, json={"unlink_wechat": True}).status_code, 403)
+        self.assertEqual(owner.patch(endpoint, json={"unlink_wechat": True}).status_code, 400)
+        self.assertEqual(owner.patch(endpoint, json={"unlink_wechat": True, "current_password": self.password}).status_code, 200)
+        self.assertEqual(self.scalar("SELECT count(*) FROM wechat_identities"), 0)
+        self.assertFalse(owner.get("/api/bootstrap").json["currentUser"]["wechat_bound"])
+        self.assertEqual(other_session.get("/api/bootstrap").status_code, 401)
 
     def test_anonymous_background_requests_preserve_login(self):
         client = ledger.app.test_client()
@@ -204,6 +368,82 @@ class LedgerChecks(unittest.TestCase):
         self.assertEqual(self.c.delete(f"/api/member-accounts/{uid}").status_code, 200)
         self.assertEqual(editor.get("/api/bootstrap").status_code, 401)
 
+    def test_own_account_edit_and_password_change(self):
+        viewer = self.client("viewer2")
+        user = viewer.get("/api/bootstrap").json["currentUser"]
+        endpoint = f"/api/member-accounts/{user['id']}"
+        other_session = self.client("viewer2")
+        self.assertEqual(viewer.patch(endpoint, json={"display_name": "小竹"}).status_code, 200)
+        self.assertEqual(viewer.patch(endpoint, json={"role": "household_admin"}).status_code, 403)
+        self.assertEqual(viewer.patch(endpoint, json={"password": "new-password-123"}).status_code, 400)
+        self.assertEqual(viewer.patch(endpoint, json={"username": "NewViewer", "password": "new-password-123",
+                                                     "current_password": self.password}).status_code, 200)
+        self.assertEqual(viewer.get("/api/bootstrap").json["currentUser"]["username"], "NewViewer")
+        self.assertEqual(other_session.get("/api/bootstrap").status_code, 401)
+        self.assertEqual(ledger.app.test_client().post("/api/login", json={"username": "NewViewer", "password": "new-password-123"}).status_code, 200)
+
+    def test_family_admin_edit_permissions_and_password_reset(self):
+        editor = self.client("editor2")
+        user = editor.get("/api/bootstrap").json["currentUser"]
+        foreign_id = self.scalar("SELECT id FROM users WHERE username='editor3'")
+        foreign_member = self.scalar("SELECT member_id FROM users WHERE id=" + str(foreign_id))
+        endpoint = f"/api/member-accounts/{user['id']}"
+        self.assertEqual(editor.patch(f"/api/member-accounts/{foreign_id}", json={"display_name": "越权"}).status_code, 403)
+        self.assertEqual(self.c.patch(f"/api/member-accounts/{foreign_id}", json={"display_name": "越权"}).status_code, 404)
+        self.assertEqual(self.c.patch(endpoint, json={"member_id": foreign_member}).status_code, 404)
+        self.assertEqual(self.c.patch(endpoint, json={"password": "admin-reset-123", "display_name": "新名字", "role": "viewer"}).status_code, 200)
+        self.assertEqual(editor.get("/api/bootstrap").status_code, 401)
+        self.assertEqual(ledger.app.test_client().post("/api/login", json={"username": "editor2", "password": "admin-reset-123"}).status_code, 200)
+        updated = self.c.get("/api/bootstrap").json["users"]
+        self.assertEqual(next(row for row in updated if row["id"] == user["id"])["display_name"], "新名字")
+
+    def test_family_member_edit_permissions(self):
+        viewer = self.client("viewer2")
+        member_id = viewer.get("/api/bootstrap").json["currentUser"]["member_id"]
+        endpoint = f"/api/members/{member_id}"
+        self.assertEqual(viewer.patch(endpoint, json={"name": "新成员名"}).status_code, 200)
+        self.assertEqual(viewer.patch(endpoint, json={"role": "管理员"}).status_code, 403)
+        self.assertEqual(viewer.patch(f"/api/members/{self.member}", json={"name": "越权"}).status_code, 403)
+        self.assertEqual(self.c.patch(endpoint, json={"name": "家庭成员", "role": "成员"}).status_code, 200)
+        foreign = self.scalar("SELECT min(id) FROM members WHERE household_id=3")
+        self.assertEqual(self.c.patch(f"/api/members/{foreign}", json={"name": "越权"}).status_code, 404)
+
+    def test_home_image_loads_and_can_be_cached(self):
+        page = self.c.get("/")
+        self.assertIn("/static/home-rabbit-still-clear-v2.png", page.text)
+        self.assertIn("青竹", page.text)
+        self.assertIn('<span class="home-welcome">欢迎访问</span>', page.text)
+        self.assertIn('<span class="home-name">兜乐兔账本</span>', page.text)
+        self.assertIn('lang="en">DollaTU</p>', page.text)
+        self.assertIn('兜里有数，生活有乐!', page.text)
+        self.assertIn("no-store", page.headers["Cache-Control"])
+        with closing(self.c.get("/static/home-rabbit-still-clear-v2.png")) as image:
+            self.assertEqual(image.status_code, 200)
+            self.assertEqual(image.mimetype, "image/png")
+            self.assertIn("immutable", image.headers["Cache-Control"])
+            self.assertLess(len(image.data), 200_000)
+        with closing(self.c.get("/static/home-rabbit-1-clear-v2.webp")) as animation:
+            self.assertEqual(animation.status_code, 200)
+            self.assertEqual(animation.mimetype, "image/webp")
+            self.assertIn("immutable", animation.headers["Cache-Control"])
+
+    def test_home_rabbit_preserves_original_visible_colors_and_animation(self):
+        static = ledger.BASE_DIR / "static"
+        sources = [("home-rabbit-still.png", "home-rabbit-still-clear-v2.png")]
+        sources.extend((f"home-rabbit-{index}.gif", f"home-rabbit-{index}-clear-v2.webp") for index in range(1, 5))
+        for source_name, rendered_name in sources:
+            with self.subTest(asset=rendered_name), Image.open(static / source_name) as original, Image.open(static / rendered_name) as rendered:
+                self.assertEqual(original.size, rendered.size)
+                self.assertEqual(original.n_frames, rendered.n_frames)
+                for index, frame in enumerate(ImageSequence.Iterator(rendered)):
+                    original.seek(index)
+                    rgba = frame.convert("RGBA")
+                    alpha = rgba.getchannel("A")
+                    self.assertEqual(alpha.getextrema(), (0, 255))
+                    difference = ImageChops.difference(original.convert("RGB"), rgba.convert("RGB"))
+                    self.assertIsNone(ImageChops.multiply(difference, alpha.convert("RGB")).getbbox(), f"frame {index}")
+                    self.assertEqual(original.info.get("duration"), frame.info.get("duration"))
+
     def test_no_deletion_of_active_member_identity(self):
         self.reject(self.c.delete(f"/api/members/{self.member}"))
 
@@ -226,8 +466,10 @@ class LedgerChecks(unittest.TestCase):
             self.assertIn('data-module-target="home"', page.text)
             self.assertNotIn("static/app.js", page.text)
             bills = page.text.split('data-module="bills">', 1)[1].split('data-module="settings">', 1)[0]
-            for marker in ('id="mRecords"', 'data-export', 'id="mRecurringList"', 'id="mAssetList"'):
+            for marker in ('id="mRecords"', 'data-export-open', 'id="recordExportDialog"', '<form data-export>'):
                 self.assertIn(marker, bills)
+            for marker in ('data-create-record', 'mRecurringList', 'mAssetList', 'data-subtab='):
+                self.assertNotIn(marker, bills)
             self.assertNotIn('data-subtab="overview"', page.text)
             self.assertIn('id="mImportForm"', page.text.split('data-module="entry">', 1)[1].split('data-module="bills">', 1)[0])
         self.assertEqual(self.c.get("/records").location, "/dashboard#records")

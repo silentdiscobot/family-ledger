@@ -45,7 +45,7 @@
   overflow-wrap: anywhere;
 }
 .overview-total :is(#expenseValue, #mExpense) { color: var(--text); }
-.overview-mascot { position: relative; flex: 0 0 clamp(96px, 25%, 162px); }
+.overview-mascot { position: relative; flex: 0 0 clamp(128px, 33%, 214px); }
 .overview-mascot img { display: block; width: 100%; height: auto; }
 .overview-mascot::before {
   content: "¥";
@@ -108,6 +108,6 @@
 }
 @container (max-width: 485px) {
   .overview-cover { min-height: 128px; padding-block: 6px; }
-  .overview-mascot { flex-basis: clamp(110px, 35%, 140px); }
+  .overview-mascot { flex-basis: clamp(130px, 44%, 178px); }
   .overview-details dt { flex-direction: column; align-items: flex-start; }
 }

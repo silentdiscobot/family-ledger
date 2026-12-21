@@ -4,16 +4,28 @@
     <meta charset="utf-8">
     <meta name="csrf-token" content="{{ csrf_token }}">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <title>家庭记账手机版</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}?v=20261218">
-    <link rel="stylesheet" href="/static/flows.css?v=20261218">
-    <link rel="stylesheet" href="/static/statistics.css?v=20261217g">
-    <link rel="stylesheet" href="/static/record-filter.css?v=20261218i">
+    <title>兜乐兔账本 · DollaTU</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='mobile.css') }}?v=20261221g">
+    <link rel="stylesheet" href="/static/flows.css?v=20261221b">
+    <link rel="stylesheet" href="/static/statistics.css?v=20261221d">
+    <link rel="stylesheet" href="/static/record-filter.css?v=20261221a">
     <link rel="stylesheet" href="/static/sky.css?v=2">
-    <link rel="stylesheet" href="/static/home.css?v=11">
+    <link rel="stylesheet" href="/static/home.css?v=23">
+    {% if initial_module == 'home' %}<link rel="preload" as="image" href="{{ url_for('static', filename='home-rabbit-still-clear-v2.png') }}">{% endif %}
   </head>
   <body>
     <main class="mobile-shell">
+          {% macro family_dialog(key, title, form_id, action) %}
+          <dialog id="{{ key }}" class="family-dialog" aria-labelledby="{{ key }}Title">
+            <header><h2 id="{{ key }}Title">{{ title }}</h2><button type="button" data-family-close aria-label="关闭">×</button></header>
+            <form id="{{ form_id }}" class="stack-form">
+              {{ caller() }}
+              <p class="family-error" role="alert"></p>
+              <button type="submit">{{ action }}</button>
+            </form>
+          </dialog>
+          {% endmacro %}
+      {% set can_manage = session.role != 'viewer' %}
       <section class="module{{ ' active' if initial_module == 'home' }}" data-module="home">
         {% with mobile=true %}{% include "_home.html" %}{% endwith %}
       </section>
@@ -44,10 +56,6 @@
             <div id="mLegend" class="share-details"></div>
           </article>
           <article class="panel">
-            <h2>分类支出排行</h2>
-            <div id="mCategoryBars" class="bar-list"></div>
-          </article>
-          <article class="panel">
             <h2>成员支出</h2>
             <div id="mMemberBars" class="bar-list"></div>
           </article>
@@ -56,74 +64,32 @@
       </section>
 
       <section class="module" data-module="entry">
+        <h1 class="module-title entry-page-title">记一笔</h1>
         {% with mobile=true %}{% include "_entry.html" %}{% endwith %}
-        {% with mobile=true %}{% include "_import.html" %}{% endwith %}
+        <dialog id="importEntryDialog" class="entry-dialog entry-workflow-dialog import-entry-dialog" aria-labelledby="importEntryTitle">
+          <header class="entry-dialog-head entry-workflow-head">
+            <h2 id="importEntryTitle">批量导入</h2>
+            <img src="{{ url_for('static', filename='home-rabbit-still-clear-v2.png') }}" width="640" height="360" loading="lazy" alt="">
+            <button type="button" data-entry-close aria-label="关闭">×</button>
+          </header>
+          {% with mobile=true %}{% include "_import.html" %}{% endwith %}
+        </dialog>
       </section>
 
       <section class="module" data-module="bills">
-        <h1 class="module-title">账单</h1>
-        <nav class="subtabs bill-tabs" aria-label="账单功能">
-          {% for key,label in [('records','流水明细'),('recurring','周期账单'),('assets','资产负债'),('export','导出流水')] %}
-          <button type="button" data-subtab="{{ key }}" class="{{ 'active' if loop.first }}">{{ label }}</button>
-          {% endfor %}
-        </nav>
-        <div class="subview active" data-subview="records">
-          <h2 id="records">流水明细</h2>
+        <div class="subview active records-view" data-subview="records">
+          <header class="bill-section-head">
+            <h1 id="records">流水明细</h1>
+            <button class="record-export-button" type="button" data-export-open aria-haspopup="dialog" aria-controls="recordExportDialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>导出流水
+            </button>
+          </header>
           {% with mobile=true %}{% include "_record_filter.html" %}{% endwith %}
-          <article class="panel">
-            <div id="mRecords" class="list"></div>
-          </article>
-        </div>
-        <div class="subview" data-subview="recurring">
-          <article class="panel">
-            <h2>周期账单</h2>
-            <div class="section-block list-block">
-              <h3>已创建周期账单</h3>
-              <div id="mRecurringList" class="list"></div>
-            </div>
-            <div class="section-block form-block">
-              <h3>新增周期账单</h3>
-              <form id="mRecurringForm" class="stack-form">
-                <input name="name" placeholder="名称" required>
-                <input name="amount" type="number" step="0.01" placeholder="金额" required>
-                <select name="type" id="mRecurringType"><option value="expense">支出</option><option value="income">收入</option></select>
-                <input name="day_of_month" type="number" min="1" max="28" value="1" placeholder="每月日期">
-                <select name="category_id" id="mRecurringCategory"></select>
-                <select name="account_id" id="mRecurringAccount"></select>
-                <select name="member_id" id="mRecurringMember"></select>
-                <input name="note" placeholder="备注">
-                <button type="submit">添加周期账单</button>
-              </form>
-            </div>
-          </article>
-        </div>
-        <div class="subview" data-subview="assets">
-          <article class="panel">
-            <h2>资产负债</h2>
-            <div class="metric-grid">
-              <article><span>金融资产</span><strong id="mAssetValue">¥0</strong></article>
-              <article><span>负债</span><strong id="mLiabilityValue">¥0</strong></article>
-              <article><span>账户余额</span><strong id="mAccountTotalValue">¥0</strong></article>
-              <article><span>净资产</span><strong id="mAssetNetValue">¥0</strong></article>
-            </div>
-            <div class="section-block list-block">
-              <h3>已创建资产负债</h3>
-              <div id="mAssetList" class="list"></div>
-            </div>
-            <div class="section-block form-block">
-              <h3>新增资产或负债</h3>
-              <form id="mAssetForm" class="stack-form">
-                <input name="name" placeholder="名称" required>
-                <select name="type"><option value="asset">资产</option><option value="liability">负债</option></select>
-                <input name="amount" type="number" step="0.01" placeholder="金额" required>
-                <input name="note" placeholder="备注">
-                <button type="submit">添加</button>
-              </form>
-            </div>
-          </article>
-        </div>
-        <div class="subview" data-subview="export">
-        {% with mobile=true %}{% include "_export.html" %}{% endwith %}
+          <div id="mRecords" class="records-timeline" aria-live="polite"></div>
+          <dialog id="recordExportDialog" class="entry-dialog record-export-dialog" aria-labelledby="recordExportTitle">
+            <header class="entry-dialog-head"><h2 id="recordExportTitle">导出流水</h2><button type="button" data-entry-close aria-label="关闭导出">×</button></header>
+            {% with mobile=true %}{% include "_export.html" %}{% endwith %}
+          </dialog>
         </div>
       </section>
       <section class="module" data-module="settings">
@@ -131,26 +97,27 @@
           {% include "_profile.html" %}
           <nav class="profile-menu" aria-label="账本管理">
           {% for key,label in [('budget','预算管理'),('categories','收支分类'),('members','家庭与成员'),('accounts','账户管理')] %}
-            <button data-subtab="{{ key }}" type="button">{{ label }} <span aria-hidden="true">›</span></button>
+            <button data-subtab="{{ key }}" type="button">
+              <span class="profile-menu-icon is-{{ key }}" aria-hidden="true">
+                <svg viewBox="0 0 24 24">
+                {% if key == 'budget' %}<path d="M12 3v9h9A9 9 0 1 1 12 3Z"/><path d="M15 3.6a9 9 0 0 1 5.4 5.4H15Z"/>
+                {% elif key == 'categories' %}<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>
+                {% elif key == 'members' %}<circle cx="9" cy="8" r="3"/><circle cx="17.5" cy="9" r="2.5"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m2-6a4.5 4.5 0 0 1 4 4.5V20"/>
+                {% else %}<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18m-13 4h4m-4 2h2"/>{% endif %}
+                </svg>
+              </span>
+              <span class="profile-menu-label">{{ label }}</span>
+              <span class="profile-menu-arrow" aria-hidden="true">›</span>
+            </button>
           {% endfor %}
           </nav>
         <form class="profile-logout" method="post" action="/logout">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <button type="submit">退出登录</button>
+          <button type="submit"><span class="profile-logout-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5m3-12 4 4-4 4m4-4H9"/></svg></span>退出登录</button>
         </form>
         </div>
         <button type="button" data-profile-back hidden>‹ 返回我的</button>
-          {% macro family_dialog(key, title, form_id, action) %}
-          <dialog id="{{ key }}" class="family-dialog" aria-labelledby="{{ key }}Title">
-            <header><h2 id="{{ key }}Title">{{ title }}</h2><button type="button" data-family-close aria-label="关闭">×</button></header>
-            <form id="{{ form_id }}" class="stack-form">
-              {{ caller() }}
-              <p class="family-error" role="alert"></p>
-              <button type="submit">{{ action }}</button>
-            </form>
-          </dialog>
-          {% endmacro %}
-        {% set can_manage = session.role != 'viewer' %}
+
         <div class="subview" data-subview="budget">
           <article class="panel family-panel">
             <header><h2>月度预算</h2>{% if can_manage %}<button type="button" data-family-open="totalBudget">设置预算</button>{% endif %}</header>
@@ -175,25 +142,42 @@
         <div class="subview" data-subview="categories">
           <article class="panel family-panel">
             <header><h2>收支分类</h2>{% if can_manage %}<button type="button" data-family-open="addCategory">＋ 新增分类</button>{% endif %}</header>
+            {% if can_manage %}<p class="category-color-hint">点击或长按分类，即可更换颜色。</p>{% endif %}
             <div id="mCategoryList"></div>
           </article>
           {% call family_dialog('addCategory','新增收支分类','mCategoryForm','添加分类') %}
             <label>分类名称<input name="name" required></label>
             <label>分类类型<select name="type"><option value="expense">支出</option><option value="income">收入</option></select></label>
           {% endcall %}
+          {% call family_dialog('editCategoryColor','更换分类颜色','mCategoryColorForm','保存颜色') %}
+            <div class="category-color-preview">
+              <i data-category-color-swatch aria-hidden="true"></i>
+              <div><strong data-category-color-name></strong><small data-category-color-type></small></div>
+              <span data-category-color-code></span>
+            </div>
+            <fieldset class="category-palette">
+              <legend>推荐颜色</legend>
+              <div class="category-palette-grid">
+                {% for color, name in [('#fb7185','珊瑚粉'),('#ef4444','红色'),('#f97316','橙色'),('#f59e0b','琥珀色'),('#eab308','金黄色'),('#84cc16','青绿色'),('#22c55e','绿色'),('#14b8a6','青色'),('#06b6d4','天青色'),('#38bdf8','浅蓝色'),('#3b82f6','蓝色'),('#6366f1','靛蓝色'),('#8b5cf6','紫色'),('#d946ef','紫粉色'),('#ec4899','玫红色'),('#64748b','蓝灰色')] %}
+                  <button type="button" data-category-color="{{ color }}" style="--swatch:{{ color }}" aria-label="{{ name }}" aria-pressed="false" title="{{ name }}"><span aria-hidden="true">✓</span></button>
+                {% endfor %}
+              </div>
+            </fieldset>
+            <label class="category-custom-color">自定义颜色<input name="color" type="color" value="#38bdf8" required></label>
+          {% endcall %}
         </div>
         <div class="subview family-management" data-subview="members">
           {% set manage_family = session.role in ('household_admin','super_admin') %}
           <header class="family-cover">
-            <div><small>我的家庭</small><h1 data-family-name>加载中…</h1><p id="familyMemberCount"></p></div>
+            <div><small>我的家庭</small><h1 data-family-name>{{ household_name }}</h1><p id="familyMemberCount"></p></div>
             {% if manage_family %}<button type="button" data-family-open="renameFamily">修改名称</button>{% endif %}
           </header>
           <article class="panel family-panel">
             <header><h2>家庭成员</h2>{% if manage_family %}<button type="button" data-family-open="addMember">＋ 添加成员</button>{% endif %}</header>
             <div id="mMemberList"></div>
           </article>
-          <article class="panel family-panel" {% if not manage_family %}hidden{% endif %}>
-            <header><h2>登录账号</h2><button type="button" data-family-open="addLogin">＋ 创建账号</button></header>
+          <article class="panel family-panel">
+            <header><h2>{{ '登录账号' if manage_family else '我的登录账号' }}</h2>{% if manage_family %}<button type="button" data-family-open="addLogin">＋ 创建账号</button>{% endif %}</header>
             <div id="mUserList"></div>
           </article>
 
@@ -204,6 +188,11 @@
             <label>成员名称<input name="name" required></label>
             <label>成员角色<select name="role"><option>成员</option><option>管理员</option><option>只读</option></select></label>
           {% endcall %}
+          {% call family_dialog('editMember','编辑家庭成员','mMemberEditForm','保存成员') %}
+            <label>成员名称<input name="name" maxlength="200" required></label>
+            <label data-admin-member-field>成员角色<select name="role"><option>成员</option><option>管理员</option><option>只读</option></select></label>
+          {% endcall %}
+
           {% call family_dialog('addLogin','创建登录账号','mMemberAccountForm','创建账号') %}
             <label>关联成员<select name="member_id" id="mAccountMemberSelect" required></select></label>
             <label>显示名称<input name="display_name" placeholder="2 至 12 个汉字" pattern="[一-鿿]{2,12}" required></label>
@@ -225,6 +214,16 @@
           {% endcall %}
         </div>
       </section>
+          {% call family_dialog('editLogin','编辑登录账号','mLoginEditForm','保存账号') %}
+            <label>显示名称（昵称）<input name="display_name" maxlength="200" required></label>
+            <label>登录用户名<input name="username" maxlength="200" autocomplete="username" required></label>
+            <label data-other-account-field>关联成员<select name="member_id"></select></label>
+            <label data-other-account-field>账号权限<select name="role"><option value="editor">可记账成员</option><option value="viewer">只读成员</option><option value="household_admin">家庭管理员</option></select></label>
+            <label data-own-account-field>当前密码<input name="current_password" type="password" autocomplete="current-password" maxlength="128" placeholder="修改登录信息或解绑时填写"></label>
+            <label class="wechat-binding-control" data-wechat-binding-field hidden><input name="unlink_wechat" type="checkbox" disabled>解除所有微信登录绑定</label>
+            <label>新密码<input name="password" type="password" placeholder="留空则保留原密码" autocomplete="new-password" minlength="12" maxlength="128"></label>
+            <label>确认新密码<input name="confirm_password" type="password" autocomplete="new-password" maxlength="128" placeholder="再次输入新密码"></label>
+          {% endcall %}
     </main>
 
     <nav class="bottom-tabs" aria-label="账本主菜单">
@@ -234,6 +233,17 @@
       <button data-module-target="bills" type="button">账单</button>
       <button data-module-target="settings" type="button">我的</button>
     </nav>
+    <dialog id="familyRemovalDialog" class="family-confirm-dialog" role="alertdialog" aria-labelledby="familyRemovalTitle" aria-describedby="familyRemovalMessage familyRemovalHint">
+      <div class="family-confirm-icon" aria-hidden="true">!</div>
+      <h2 id="familyRemovalTitle">确认移除</h2>
+      <p id="familyRemovalMessage"></p>
+      <p id="familyRemovalHint" class="family-confirm-hint"></p>
+      <p class="family-error" role="alert"></p>
+      <div class="family-confirm-actions">
+        <button type="button" data-family-removal-cancel autofocus>取消</button>
+        <button type="button" data-family-removal-confirm>确认移除</button>
+      </div>
+    </dialog>
     <dialog id="mDayRecordsDialog" class="mobile-records-dialog">
       <div class="mobile-dialog-head">
         <h2 id="mDayRecordsTitle">当日流水</h2>
@@ -260,22 +270,27 @@
         <h3 id="mManualEntryTitle">修改详情</h3>
         <form id="mEditTransactionForm" class="stack-form">
         <input name="id" type="hidden">
-        <select name="type"><option value="expense">支出</option><option value="income">收入</option><option value="transfer">转账</option></select>
-        <input name="amount" type="number" min="0.01" step="0.01" placeholder="金额" required>
-        <select name="category_id"></select>
-        <select name="account_id"></select>
-        <select class="m-edit-to-account hidden" name="to_account_id"></select>
-        <select name="member_id"></select>
-        <input name="occurred_on" type="date" required>
-        <input name="note" placeholder="备注">
+        <div class="form-row"><label>类型<select name="type"><option value="expense">支出</option><option value="income">收入</option><option value="transfer">转账</option></select></label>
+        <label>金额<input name="amount" type="number" inputmode="decimal" min="0.01" max="100000000000" step="0.01" placeholder="0.00" required></label></div>
+        <label>分类<select name="category_id" required></select></label>
+        <label><span data-edit-account-title>账户</span><select name="account_id" required></select></label>
+        <label hidden>转入账户<select name="to_account_id" disabled></select></label>
+        <label>成员<select name="member_id" required></select></label>
+        <label>发生日期<input name="occurred_on" type="date" required></label>
+        <label>备注<input name="note" maxlength="4000" placeholder="选填"></label>
         <button type="submit">保存修改</button>
         <button id="mDeleteEditingTransaction" class="mobile-delete-btn" type="button">删除流水</button>
         </form>
       </section>
     </dialog>
+    <dialog id="textEntrySuccessDialog" class="entry-success-dialog" aria-labelledby="textEntrySuccessTitle">
+      <img src="{{ url_for('static', filename='home-rabbit-still-clear-v2.png') }}" width="640" height="360" loading="lazy" alt="">
+      <span aria-hidden="true">✓</span>
+      <h2 id="textEntrySuccessTitle">已保存</h2>
+    </dialog>
     <div id="mobileToast" class="mobile-toast"></div>
-    <script src="/static/ledger.js?v=20261217g"></script>
-    <script src="/static/statistics.js?v=20261217g"></script>
-    <script src="{{ url_for('static', filename='mobile.js') }}?v=20261218n"></script>
+    <script src="/static/ledger.js?v=20261221b"></script>
+    <script src="/static/statistics.js?v=20261221d"></script>
+    <script src="{{ url_for('static', filename='mobile.js') }}?v=20261221i"></script>
   </body>
 </html>

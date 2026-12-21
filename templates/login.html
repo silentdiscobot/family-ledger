@@ -4,41 +4,73 @@
     <meta charset="utf-8">
     <meta name="csrf-token" content="{{ csrf_token }}">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>登录 - 家庭记账</title>
+    <title>登录 - 兜乐兔账本</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}?v=20261218g">
+    <link rel="stylesheet" href="{{ url_for('static', filename='login.css') }}?v=3">
+    <link rel="preload" as="image" href="{{ url_for('static', filename='login-rabbit-coin-v1.png') }}">
   </head>
-  <body class="login-body">
-    <main class="login-shell">
-      <section class="login-card">
-        <div class="brand login-brand">
-          <div class="brand-mark">¥</div>
-          <div>
-            <strong>家庭记账</strong>
-            <span>Family Ledger</span>
-          </div>
+  <body class="login-body family-login-body">
+    <main class="login-shell family-login-shell">
+      <section class="family-login-hero" aria-labelledby="welcomeTitle">
+        <div class="family-login-decorations" aria-hidden="true">
+          <i class="login-orbit"></i><i class="login-coin">¥</i><i class="login-sparkle"></i><i class="login-sparkle login-sparkle-small"></i>
         </div>
-        <div class="login-copy">
-          <p class="eyebrow">Secure Access</p>
-          <h1>登录家庭财务操作台</h1>
+        <div class="family-login-intro">
+          <span class="family-login-logo" aria-hidden="true">¥</span>
+          <h1 id="welcomeTitle">兜乐兔<br>账本</h1>
+          <p>记录每一笔收支<br>管理家庭预算与账单</p>
+        </div>
+        <div class="family-login-mascot" aria-hidden="true">
+          <img src="{{ url_for('static', filename='login-rabbit-coin-v1.png') }}" width="287" height="350" alt="" fetchpriority="high">
+        </div>
+      </section>
+      <section class="login-card family-login-card" aria-label="登录兜乐兔账本">
+        <div class="family-login-tabs" role="navigation" aria-label="登录方式">
+          <a href="{{ url_for('login', method='wechat') }}" {% if login_method == 'wechat' %}aria-current="page"{% endif %}>
+            <span class="login-tab-icon wechat-icon" aria-hidden="true"><i></i><i></i></span>微信登录
+          </a>
+          <a href="{{ url_for('login', method='account') }}" {% if login_method == 'account' %}aria-current="page"{% endif %}>
+            <span class="login-tab-icon account-icon" aria-hidden="true"></span>账号登录
+          </a>
         </div>
         {% if error %}
-          <div class="alert">{{ error }}</div>
+          <div class="alert" role="alert">{{ error }}</div>
         {% endif %}
-        <form class="login-form" method="post">
+        {% if login_method == 'wechat' and not wechat_binding %}
+        <div class="wechat-login-panel">
+          <div class="wechat-login-emblem" aria-hidden="true"><span class="wechat-icon"><i></i><i></i></span></div>
+          <div class="wechat-login-copy">
+            <h2>{% if wechat_mode == 'oa' or wechat_requires_app %}微信授权登录{% else %}微信扫码登录{% endif %}</h2>
+            <p>{% if wechat_mode == 'oa' %}在微信内确认授权，首次登录时关联家庭账号。{% elif wechat_mode == 'web' %}打开微信扫码确认，首次登录时关联家庭账号。{% elif wechat_requires_app %}请在微信内打开此页面授权登录。{% else %}微信登录服务尚未配置，请先使用账号登录。{% endif %}</p>
+          </div>
+          <form class="wechat-login-form" action="{{ url_for('wechat_start') }}" method="post">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <button class="primary-btn wechat-primary" type="submit" {% if not wechat_mode %}disabled{% endif %}>
+              {% if wechat_mode == 'oa' %}微信授权登录{% elif wechat_mode == 'web' %}开启微信扫码{% elif wechat_requires_app %}请在微信内打开{% else %}微信登录暂未启用{% endif %}
+              {% if wechat_mode %}<span aria-hidden="true">→</span>{% endif %}
+            </button>
+          </form>
+        </div>
+        {% else %}
+        {% if wechat_binding %}
+          <div class="wechat-binding-notice"><strong>微信授权成功</strong><small>登录现有家庭账号完成绑定，之后即可使用微信登录。</small></div>
+        {% endif %}
+        <form class="login-form" method="post" action="{{ url_for('login', method=login_method) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <label>用户名<input name="username" autocomplete="username" required></label>
-          <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
-          <label for="loginCaptcha">验证码</label>
-          <div class="captcha-row">
-            <input id="loginCaptcha" name="captcha" autocomplete="off" placeholder="输入右侧验证码" required>
-            <button class="captcha-btn" type="button" title="刷新验证码">
+          {% if wechat_binding %}<input type="hidden" name="bind_wechat" value="1">{% endif %}
+          <label class="family-login-field"><span>账号</span><input name="username" autocomplete="username" placeholder="请输入用户名" required></label>
+          <label class="family-login-field"><span>密码</span><input name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required></label>
+          <div class="captcha-row family-login-captcha">
+            <label class="family-login-field" for="loginCaptcha"><span>验证码</span><input id="loginCaptcha" name="captcha" autocomplete="off" placeholder="请输入" required></label>
+            <button class="captcha-btn" type="button" title="刷新验证码" aria-label="刷新验证码">
               <img id="captchaImage" src="{{ url_for('captcha') }}" alt="验证码">
             </button>
           </div>
-          <button class="primary-btn" type="submit">登录</button>
+          <button class="primary-btn" type="submit">{% if wechat_binding %}绑定并登录{% else %}登录{% endif %} <span aria-hidden="true">→</span></button>
         </form>
+        {% endif %}
       </section>
     </main>
-    <script src="/static/login.js"></script>
+    <script src="/static/login.js?v=2"></script>
   </body>
 </html>
