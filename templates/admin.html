@@ -18,7 +18,7 @@
           </div>
         </a>
         <nav>
-          <a class="active" href="/admin">创建新家庭账号</a>
+          <a class="active" href="/admin">家庭账号管理</a>
         </nav>
         <div class="sidebar-foot">
           <span>用户名称</span>
@@ -44,7 +44,7 @@
               <div class="panel-head">
                 <div>
                   <p class="eyebrow">Households</p>
-                  <h2>创建新家庭账号</h2>
+                  <h2>创建新家庭</h2>
                 </div>
               </div>
               <form id="householdForm" class="inline-form roomy">
@@ -60,17 +60,58 @@
               <div class="panel-head">
                 <div>
                   <p class="eyebrow">Created</p>
-                  <h2>已创建家庭管理员账号</h2>
+                  <h2>已创建家庭</h2>
                 </div>
+                <button type="button" class="secondary-btn" id="refreshHouseholds">刷新列表</button>
               </div>
-              <div id="householdAdminList" class="simple-list managed-list section-list"></div>
+              <div id="householdAdminList" class="simple-list section-list"></div>
             </article>
           </div>
         </section>
       </main>
     </div>
 
-    <div id="toast" class="toast"></div>
+    <dialog id="householdDialog" aria-labelledby="householdTitle">
+      <form id="householdEditForm" class="account-form">
+        <h2 id="householdTitle">修改家庭名称</h2>
+        <label>家庭名称<input name="name" maxlength="200" required></label>
+        <p class="form-error" role="alert"></p>
+        <div class="account-actions">
+          <button type="button" class="secondary-btn" data-close-dialog>取消</button>
+          <button type="submit" class="primary-btn">保存家庭</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="memberDialog" aria-labelledby="memberTitle">
+      <form id="memberForm" class="account-form">
+        <h2 id="memberTitle">新增家庭成员</h2>
+        <label>成员名称<input name="name" maxlength="200" required></label>
+        <label>成员角色<select name="role"><option>成员</option><option>管理员</option><option>只读</option></select></label>
+        <p class="form-error" role="alert"></p>
+        <div class="account-actions">
+          <button type="button" class="secondary-btn" data-close-dialog>取消</button>
+          <button type="submit" class="primary-btn">保存成员</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="accountDialog" aria-labelledby="accountTitle">
+      <form id="accountForm" class="account-form">
+        <h2 id="accountTitle">编辑登录账号</h2>
+        <label>所属家庭<select name="household_id" required></select></label>
+        <label>关联成员<select name="member_id" required></select></label>
+        <label>显示名称<input name="display_name" maxlength="200" required></label>
+        <label>登录用户名<input name="username" maxlength="200" autocomplete="username" required></label>
+        <label>账号权限<select name="role"><option value="editor">可记账成员</option><option value="viewer">只读成员</option><option value="household_admin">家庭管理员</option></select></label>
+        <label>密码<input name="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" placeholder="留空则保留原密码"></label>
+        <label>确认密码<input name="confirm_password" type="password" minlength="12" maxlength="128" autocomplete="new-password"></label>
+        <p id="accountError" class="form-error" role="alert"></p>
+        <div class="account-actions">
+          <button type="button" class="secondary-btn" id="cancelAccount">取消</button>
+          <button type="submit" class="primary-btn">保存账号</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" class="toast" role="status"></div>
     <script src="{{ url_for('static', filename='admin.js') }}"></script>
   </body>
 </html>

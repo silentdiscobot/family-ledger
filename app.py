@@ -628,8 +628,10 @@ def require_login():
     if not user or user["auth_version"] != session.get("auth_version", 0):
         return session_timeout_response()
     for key in ("username", "display_name", "member_id", "household_id", "role"):
-        session[key] = user[key]
-    session["last_active_at"] = datetime.now().isoformat(timespec="seconds")
+        if session.get(key) != user[key]:
+            session[key] = user[key]
+    if not (request.endpoint == "admin_bootstrap" and request.args.get("background") == "1"):
+        session["last_active_at"] = datetime.now().isoformat(timespec="seconds")
     return check_csrf()
 
 
@@ -1130,6 +1132,15 @@ def bootstrap():
 def admin_bootstrap():
     if not is_super_admin():
         return forbidden()
+    users = rows("""
+        SELECT u.id, u.username, u.display_name, u.role, u.enabled, u.household_id,
+               u.member_id, m.name AS member_name, m.role AS member_role,
+               h.name AS household_name, h.created_at
+        FROM users u JOIN households h ON h.id=u.household_id
+        LEFT JOIN members m ON m.id=u.member_id AND m.household_id=u.household_id
+        WHERE u.role<>'super_admin'
+        ORDER BY h.id DESC, u.id
+        """)
     return jsonify(
         {
             "currentUser": {
@@ -1138,15 +1149,10 @@ def admin_bootstrap():
                 "display_name": session.get("display_name"),
                 "role": current_role(),
             },
-            "householdAdmins": rows(
-                """
-                SELECT u.id, u.username, u.display_name, u.role, u.enabled, u.household_id, h.name AS household_name, h.created_at
-                FROM users u
-                JOIN households h ON h.id = u.household_id
-                WHERE u.role = 'household_admin'
-                ORDER BY h.id DESC
-                """
-            ),
+            "householdAdmins": [user for user in users if user["role"] == "household_admin"],
+            "users": users,
+            "households": rows("SELECT id,name,created_at FROM households ORDER BY id DESC"),
+            "members": rows("SELECT id,household_id,name,role FROM members ORDER BY id"),
         }
     )
 
@@ -1529,12 +1535,15 @@ def update_category_color(category_id):
 def members():
     if not is_household_admin():
         return forbidden()
-    data = payload()
+    return create_household_member(current_household_id(), payload())
+
+
+def create_household_member(household_id, data):
     if data.get("role", "成员") not in ('管理员', '成员', '只读'):
         raise InvalidInput("类型无效")
     cur = get_db().execute(
         "INSERT INTO members (household_id, name, role) VALUES (?, ?, ?)",
-        (current_household_id(), text_value(data.get("name"), "名称"), data.get("role", "成员")),
+        (household_id, text_value(data.get("name"), "名称"), data.get("role", "成员")),
     )
     get_db().commit()
     return jsonify({"id": cur.lastrowid}), 201
@@ -1573,12 +1582,16 @@ def update_member(member_id):
     data = payload()
     if not admin and "role" in data:
         return forbidden()
+    return edit_household_member(member, data)
+
+
+def edit_household_member(member, data):
     name = text_value(data.get("name", member["name"]), "成员名称")
     role = data.get("role", member["role"])
     if role not in ("管理员", "成员", "只读"):
         raise InvalidInput("成员角色无效")
     db = get_db()
-    db.execute("UPDATE members SET name=?, role=? WHERE id=? AND household_id=?", (name, role, member_id, household_id))
+    db.execute("UPDATE members SET name=?, role=? WHERE id=? AND household_id=?", (name, role, member["id"], member["household_id"]))
     db.commit()
     return jsonify(ok=True)
 
@@ -1587,8 +1600,10 @@ def update_member(member_id):
 def member_accounts():
     if not is_household_admin():
         return forbidden()
-    data = payload()
-    household_id = current_household_id()
+    return create_login_account(current_household_id(), payload())
+
+
+def create_login_account(household_id, data):
     username = text_value(data.get("username"), "账号")
     display_name = text_value(data.get("display_name"), "姓名")
     password = data.get("password")
@@ -1630,9 +1645,13 @@ def update_member_account(user_id):
     user = one("SELECT * FROM users WHERE id=? AND household_id=?", (user_id, household_id))
     if not user:
         return jsonify(error="账号不存在"), 404
+    return edit_login_account(user, payload(), own_account=own_account)
+
+
+def edit_login_account(user, data, *, own_account=False, global_admin=False):
     if user["role"] == "super_admin":
         return forbidden()
-    data = payload()
+    user_id, household_id = user["id"], user["household_id"]
     if own_account and ("role" in data or "member_id" in data):
         return forbidden()
     unlink_wechat = data.get("unlink_wechat", False)
@@ -1651,8 +1670,11 @@ def update_member_account(user_id):
     role = data.get("role", user["role"])
     if role not in ("viewer", "editor", "household_admin"):
         raise InvalidInput("账号权限无效")
-    if user["role"] == "household_admin" and role != "household_admin" and not another_admin(household_id, user_id):
+    if not global_admin and user["role"] == "household_admin" and role != "household_admin" and not another_admin(household_id, user_id):
         return jsonify(error="家庭必须保留一位可用管理员"), 409
+    enabled = data.get("enabled", bool(user["enabled"])) if global_admin else bool(user["enabled"])
+    if not isinstance(enabled, bool):
+        raise InvalidInput("请选择账号状态")
     member_id = integer(data.get("member_id", user["member_id"]), "成员")
     if not one("SELECT id FROM members WHERE id=? AND household_id=?", (member_id, household_id)):
         return jsonify(error="成员不存在"), 404
@@ -1663,18 +1685,20 @@ def update_member_account(user_id):
         current_password = data.get("current_password")
         if not isinstance(current_password, str) or len(current_password) > 128 or not check_password_hash(user["password_hash"], current_password):
             raise InvalidInput("当前密码不正确")
-    version_change = bool(password or username != user["username"] or role != user["role"] or member_id != user["member_id"] or unlink_wechat)
+    version_change = bool(password or username != user["username"] or role != user["role"] or member_id != user["member_id"] or unlink_wechat or enabled != user["enabled"])
     password_hash = generate_password_hash(password) if password else user["password_hash"]
     db = get_db()
     if unlink_wechat:
         db.execute("DELETE FROM wechat_identities WHERE user_id=?", (user_id,))
-    db.execute("""UPDATE users SET username=?, display_name=?, password_hash=?, member_id=?, role=?,
+    db.execute("""UPDATE users SET username=?, display_name=?, password_hash=?, member_id=?, role=?, enabled=?,
                     change_password=?, auth_version=auth_version+? WHERE id=? AND household_id=?""",
-               (username, display_name, password_hash, member_id, role, 0 if password else user["change_password"],
+               (username, display_name, password_hash, member_id, role, enabled, 0 if password else user["change_password"],
                 int(version_change), user_id, household_id))
     db.commit()
     if own_account:
         session.update(username=username, display_name=display_name, auth_version=user["auth_version"] + int(version_change))
+    if global_admin and enabled != user["enabled"]:
+        app.logger.warning("admin status changed actor=%d target=%d enabled=%s", session["user_id"], user_id, enabled)
     return jsonify(ok=True)
 
 
@@ -1684,15 +1708,20 @@ def delete_member_account(user_id: int):
         return forbidden()
     if user_id == session.get("user_id"):
         return jsonify({"error": "cannot delete self"}), 409
-    db = get_db()
-    user = db.execute("SELECT * FROM users WHERE id = ? AND household_id = ?", (user_id, current_household_id())).fetchone()
+    user = one("SELECT * FROM users WHERE id = ? AND household_id = ?", (user_id, current_household_id()))
     if not user:
         return jsonify({"error": "not found"}), 404
+    return remove_login_account(user)
+
+
+def remove_login_account(user, *, global_admin=False):
+    user_id, household_id = user["id"], user["household_id"]
     if user["role"] == "super_admin":
         return jsonify({"error": "cannot delete super admin"}), 409
-    if user["role"] == "household_admin" and not another_admin(current_household_id(), user_id):
+    if not global_admin and user["role"] == "household_admin" and not another_admin(household_id, user_id):
         return jsonify(error="家庭必须保留一位可用管理员"), 409
-    db.execute("DELETE FROM users WHERE id = ? AND household_id = ?", (user_id, current_household_id()))
+    db = get_db()
+    db.execute("DELETE FROM users WHERE id = ? AND household_id = ?", (user_id, household_id))
     db.commit()
     return jsonify({"ok": True})
 
@@ -1703,6 +1732,8 @@ def households():
         return forbidden()
     data = payload()
     household_name = text_value(data.get("name"), "名称")
+    if household_name_exists(household_name):
+        return jsonify(error="家庭名称已存在，请在已有家庭中添加账号"), 409
     member_name = text_value(data.get("member_name", "我"), "成员名")
     display_name = text_value(data.get("display_name"), "姓名")
     username = text_value(data.get("username"), "账号")
@@ -1743,24 +1774,51 @@ def delete_household(household_id: int):
     return jsonify(error="禁止从账号列表删除整个家庭，请使用停用账号"), 409
 
 
-@app.patch("/api/admin/accounts/<int:user_id>")
-def set_admin_status(user_id):
+@app.patch("/api/households/<int:household_id>")
+def rename_admin_household(household_id):
     if not is_super_admin():
         return forbidden()
-    enabled = payload().get("enabled")
-    if not isinstance(enabled, bool):
-        raise InvalidInput("请选择账号状态")
-    db = get_db()
-    user = one("SELECT household_id,enabled FROM users WHERE id=? AND role='household_admin'", (user_id,))
+    return rename_household(household_id, payload())
+
+
+@app.post("/api/households/<int:household_id>/members")
+def create_admin_member(household_id):
+    if not is_super_admin():
+        return forbidden()
+    if not one("SELECT id FROM households WHERE id=?", (household_id,)):
+        return jsonify(error="家庭不存在"), 404
+    return create_household_member(household_id, payload())
+
+
+@app.patch("/api/households/<int:household_id>/members/<int:member_id>")
+def edit_admin_member(household_id, member_id):
+    if not is_super_admin():
+        return forbidden()
+    member = one("SELECT * FROM members WHERE id=? AND household_id=?", (member_id, household_id))
+    if not member:
+        return jsonify(error="成员不存在"), 404
+    return edit_household_member(member, payload())
+
+
+@app.post("/api/admin/accounts")
+def create_admin_account():
+    if not is_super_admin():
+        return forbidden()
+    data = payload()
+    household_id = integer(data.get("household_id"), "家庭")
+    return create_login_account(household_id, data)
+
+
+@app.route("/api/admin/accounts/<int:user_id>", methods=["PATCH", "DELETE"])
+def manage_admin_account(user_id):
+    if not is_super_admin():
+        return forbidden()
+    user = one("SELECT * FROM users WHERE id=? AND role<>'super_admin'", (user_id,))
     if not user:
-        return jsonify(error="找不到家庭管理员"), 404
-    if not enabled and not another_admin(user["household_id"], user_id):
-        return jsonify(error="请先为该家庭指定另一位管理员"), 409
-    db.execute("UPDATE users SET enabled=?, auth_version=auth_version+1 WHERE id=? AND enabled<>?",
-               (enabled, user_id, enabled))
-    db.commit()
-    app.logger.warning("admin status changed actor=%d target=%d enabled=%s", session["user_id"], user_id, enabled)
-    return jsonify(ok=True)
+        return jsonify(error="账号不存在"), 404
+    if request.method == "DELETE":
+        return remove_login_account(user, global_admin=True)
+    return edit_login_account(user, payload(), global_admin=True)
 
 
 def another_admin(household_id, user_id):
@@ -1772,11 +1830,22 @@ def another_admin(household_id, user_id):
 def update_household():
     if not is_household_admin():
         return forbidden()
-    data = payload()
+    return rename_household(current_household_id(), payload())
+
+
+def household_name_exists(name, household_id=None):
+    return one("""SELECT id FROM households WHERE trim(name)=? COLLATE NOCASE
+                  AND (? IS NULL OR id<>?)""", (name, household_id, household_id))
+
+
+def rename_household(household_id, data):
     name = text_value(data.get("name"), "名称")
-    if not name:
-        return jsonify({"error": "name required"}), 400
-    get_db().execute("UPDATE households SET name = ? WHERE id = ?", (name, current_household_id()))
+    household = one("SELECT name FROM households WHERE id=?", (household_id,))
+    if not household:
+        return jsonify(error="家庭不存在"), 404
+    if name != household["name"] and household_name_exists(name, household_id):
+        return jsonify(error="家庭名称已存在"), 409
+    get_db().execute("UPDATE households SET name = ? WHERE id = ?", (name, household_id))
     get_db().commit()
     return jsonify({"ok": True})
 

@@ -656,6 +656,56 @@ class LedgerChecks(unittest.TestCase):
         self.assertEqual(self.balances(new), [0, 0, 0, 0])
         self.assertEqual(admin.delete("/api/households/1").status_code, 409)
 
+    def test_super_admin_household_management_and_account_removal(self):
+        admin = self.client("admin")
+        self.add()
+        data = dict(name="青竹", username="OtherOwner", password=self.password, display_name="新主人")
+        self.assertEqual(admin.post("/api/households", json=data).status_code, 409)
+        self.assertEqual(admin.patch("/api/households/2", json={"name": "海棠"}).status_code, 409)
+        self.assertEqual(self.c.patch("/api/household", json={"name": "海棠"}).status_code, 409)
+        self.assertEqual(self.c.patch("/api/households/3", json={"name": "越权"}).status_code, 403)
+        self.assertEqual(admin.patch("/api/households/999", json={"name": "新家庭"}).status_code, 404)
+        self.assertEqual(admin.patch("/api/households/2", json={"name": "新青竹"}).status_code, 200)
+        self.assertEqual(self.c.get("/api/bootstrap").json["household"]["name"], "新青竹")
+        member_url = "/api/households/2/members"
+        self.assertEqual(self.c.post(member_url, json={"name": "新成员"}).status_code, 403)
+        member = admin.post(member_url, json={"name": "新成员", "role": "管理员"})
+        self.assertEqual(member.status_code, 201)
+        member_id = member.json["id"]
+        self.assertEqual(admin.patch(f"/api/households/3/members/{member_id}", json={"name": "错误"}).status_code, 404)
+        self.assertEqual(admin.patch(f"{member_url}/{member_id}", json={"name": "新管理员"}).status_code, 200)
+        account = admin.post("/api/admin/accounts", json={
+            "household_id": 2, "member_id": member_id, "role": "household_admin",
+            "username": "OtherOwner", "display_name": "新主人", "password": self.password,
+        })
+        self.assertEqual(account.status_code, 201)
+        user_id = account.json["id"]
+        bootstrap = admin.get("/api/admin/bootstrap").json
+        self.assertEqual(sum(h["id"] == 2 for h in bootstrap["households"]), 1)
+        self.assertEqual(sum(u["household_id"] == 2 for u in bootstrap["householdAdmins"]), 2)
+        self.assertEqual(next(u["member_name"] for u in bootstrap["users"] if u["id"] == user_id), "新管理员")
+        other = self.client("OtherOwner")
+        with self.db:
+            self.db.execute("INSERT INTO wechat_identities VALUES (?,?,?)", ("test-app", "test-user", user_id))
+        self.assertEqual(self.c.delete(f"/api/member-accounts/{user_id}").status_code, 200)
+        self.assertEqual(self.scalar(f"SELECT count(*) FROM users WHERE id={user_id}"), 0)
+        self.assertEqual(self.scalar(f"SELECT count(*) FROM wechat_identities WHERE user_id={user_id}"), 0)
+        self.assertEqual(other.get("/api/bootstrap").status_code, 401)
+        refreshed = admin.get("/api/admin/bootstrap").json
+        self.assertNotIn(user_id, [u["id"] for u in refreshed["users"]])
+        self.assertNotIn(user_id, [u["id"] for u in refreshed["householdAdmins"]])
+        self.assertEqual(sum(h["id"] == 2 for h in refreshed["households"]), 1)
+        self.assertEqual(self.scalar("SELECT count(*) FROM transactions WHERE household_id=2"), 1)
+
+    def test_admin_background_refresh_does_not_extend_session(self):
+        admin = self.client("admin")
+        with admin.session_transaction() as state:
+            last_active = (datetime.now() - timedelta(minutes=20)).isoformat()
+            state["last_active_at"] = last_active
+        self.assertEqual(admin.get("/api/admin/bootstrap?background=1").status_code, 200)
+        with admin.session_transaction() as state:
+            self.assertEqual(state["last_active_at"], last_active)
+
     def test_empty_member_name(self):
         self.reject(self.c.post("/api/members", json={"name": "  "}))
 
@@ -922,20 +972,43 @@ class LedgerChecks(unittest.TestCase):
             self.assertTrue(ledger.check_password_hash(
                 self.scalar("SELECT password_hash FROM users WHERE username='admin'"), new))
 
-    def test_last_admin_guard_and_reactivation(self):
+    def test_last_admin_deactivation_and_reactivation(self):
         self.add()
         admin = self.client("admin")
         key = self.scalar("SELECT id FROM users WHERE username='household_admin2'")
         url = f"/api/admin/accounts/{key}"
-        self.assertEqual(admin.patch(url, json={"enabled": False}).status_code, 409)
-        with self.db:
-            self.db.execute("UPDATE users SET role='household_admin' WHERE username='editor2'")
         old = self.client()
         self.assertEqual(admin.patch(url, json={"enabled": False}).status_code, 200)
         self.assertEqual(self.c.get("/api/bootstrap").status_code, 401)
         self.assertEqual(admin.patch(url, json={"enabled": True}).status_code, 200)
         self.assertEqual(old.get("/api/bootstrap").status_code, 401)
         self.assertEqual(len(self.client().get("/api/transactions").json), 1)
+
+    def test_super_admin_account_management(self):
+        self.add()
+        admin = self.client("admin")
+        users = admin.get("/api/admin/bootstrap").json["users"]
+        self.assertEqual({user["household_id"] for user in users}, {2, 3})
+        self.assertEqual({user["role"] for user in users}, {"viewer", "editor", "household_admin"})
+        user = next(user for user in users if user["username"] == "household_admin2")
+        url = f"/api/admin/accounts/{user['id']}"
+        foreign_member = self.scalar("SELECT min(id) FROM members WHERE household_id=3")
+        self.assertEqual(self.c.patch(url, json={"enabled": False}).status_code, 403)
+        self.assertEqual(admin.patch(url, json={"member_id": foreign_member}).status_code, 404)
+        self.assertEqual(admin.patch(url, json={"username": "NewOwner", "display_name": "新名字",
+                                              "password": "new-password-123"}).status_code, 200)
+        self.assertEqual(self.c.get("/api/bootstrap").status_code, 401)
+        self.assertEqual(ledger.app.test_client().post("/api/login", json={
+            "username": "NewOwner", "password": "new-password-123"}).status_code, 200)
+        self.assertEqual(admin.delete(url).status_code, 200)
+        self.assertEqual(self.scalar("SELECT count(*) FROM transactions WHERE household_id=2"), 1)
+        self.assertEqual(admin.post("/api/admin/accounts", json={
+            "household_id": 2, "member_id": self.member, "role": "household_admin",
+            "username": "Replacement", "display_name": "新管理员", "password": self.password,
+        }).status_code, 201)
+        self.assertEqual(len(self.client("Replacement").get("/api/transactions").json), 1)
+        super_id = self.scalar("SELECT id FROM users WHERE role='super_admin'")
+        self.assertEqual(admin.delete(f"/api/admin/accounts/{super_id}").status_code, 404)
 
     def test_household_reference_integrity(self):
         other = self.scalar("SELECT min(id) FROM accounts WHERE household_id=3")
