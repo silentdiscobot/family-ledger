@@ -1,10 +1,10 @@
-{% set prefix = 'mFilter' if mobile else 'filter' %}
+{% set prefix = 'mFilter' %}
 <article class="panel flow-card record-filter">
   <form id="{{ prefix }}Form" aria-label="流水筛选" autocomplete="off">
     <div class="filter-top">
       <div class="filter-search">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
-        <input type="search" name="q" aria-label="搜索流水" placeholder="{{ '搜索流水' if mobile else '搜索备注、分类、账户或成员' }}" enterkeyhint="search">
+        <input type="search" name="q" aria-label="搜索流水" placeholder="搜索流水" enterkeyhint="search">
       </div>
       <button type="button" class="filter-toggle" disabled aria-haspopup="dialog" aria-controls="recordFilterDialog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>

@@ -1,28 +1,63 @@
 <div class="home-scene">
-  <div class="home-intro">
-    <time class="home-date" datetime="{{ home_day.isoformat() }}">{{ home_day.month }} 月 {{ home_day.day }} 日 · 星期{{ '一二三四五六日'[home_day.weekday()] }}</time>
-    <h1 class="home-headline"><span class="home-welcome">欢迎访问</span><span class="home-name">兜乐兔账本</span></h1>
-    <p class="home-english" lang="en">DollaTU</p>
-    <p class="home-slogan">兜里有数，生活有乐!</p>
-  </div>
-  <div class="home-cta">
-    {% if session.get('role') == 'viewer' %}
-      <button type="button" class="home-primary" data-home-target="stats">查看收支 <span aria-hidden="true">→</span></button>
-    {% else %}
-      <button type="button" class="home-primary" data-home-target="entry">记一笔 <span aria-hidden="true">＋</span></button>
-    {% endif %}
-  </div>
-  <div class="home-stage" aria-hidden="true">
-    <picture><img id="homeRabbit" src="{{ url_for('static', filename='home-rabbit-still-clear-v2.png') }}" width="640" height="360" fetchpriority="high" alt=""></picture>
-  </div>
-  <div class="home-actions">
-    <div class="home-shortcuts">
-      <button type="button" class="home-link" data-home-target="stats"><span class="home-feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19V6m0 13h16M8 15l4-5 3 3 5-7"/></svg></span>收支统计</button>
-      <button type="button" class="home-link" data-home-target="bills"><span class="home-feature-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 4h12v16l-3-2-3 2-3-2-3 2V4zm3 5h6m-6 4h6"/></svg></span>账单明细</button>
+  <div class="home-sky">
+    <header class="home-masthead">
+      <div class="home-brand">
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <path fill="#fff" d="M9 15C4 8 5 2 8.5 2c3.1 0 6.1 4.5 7.9 10h3.1C21 5.8 24.1 1.5 27 2c4.5.9 2.6 8.4-.9 13A10.6 10.6 0 0 1 31 24c0 6.1-5.5 9-13 9S5 30.1 5 24a10.6 10.6 0 0 1 4-9Z"/>
+          <g fill="#176f89"><ellipse cx="12.5" cy="22.4" rx="1.35" ry="2"/><ellipse cx="23.5" cy="22.4" rx="1.35" ry="2"/></g>
+          <path d="M15.8 25.2q2.2 3.1 4.4 0" fill="none" stroke="#176f89" stroke-width="1.6" stroke-linecap="round"/>
+          <path fill="#49b6ac" d="M30 7q.8 5 5 5.5-4.2.5-5 5.5-.8-5-5-5.5 4.2-.5 5-5.5Z"/>
+        </svg>
+        <p class="home-english" lang="en">DollaTU</p>
+      </div>
+      <time class="home-date" datetime="{{ home_day.isoformat() }}">
+        {{ home_day.month }}月{{ home_day.day }}日<span>星期{{ '一二三四五六日'[home_day.weekday()] }}</span>
+      </time>
+    </header>
+    <div class="home-intro">
+      <h1 class="home-headline"><span class="home-welcome">欢迎访问</span><span class="home-name">兜乐兔账本</span></h1>
+      <p class="home-slogan">兜里有数，生活有乐!</p>
+    </div>
+    <div class="home-stage" aria-hidden="true">
+      <img id="homeRabbit" src="{{ url_for('static', filename='home-rabbit-still-clear-v2.png') }}?v=3" width="640" height="360" fetchpriority="high" alt="">
+    </div>
+    <div class="home-cta">
+      {% if session.role == 'viewer' %}
+      <button type="button" class="home-primary" data-home-target="stats" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V6m0 13h16M8 15l4-5 3 3 5-7"/></svg>查看收支
+      </button>
+      {% else %}
+      <button type="button" class="home-primary" data-home-target="entry" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 15 12-12a2.2 2.2 0 0 1 3.1 0L21 5a2.2 2.2 0 0 1 0 3L9 20l-6 1 1-6ZM14 5l5 5M4 15l5 5"/></svg>记一笔
+      </button>
+      {% endif %}
     </div>
   </div>
-  <header class="home-top">
-    <div class="home-greeting"><span class="home-avatar" data-profile-avatar aria-hidden="true">{{ session.display_name[:1] }}</span><div><strong data-profile-name>{{ session.display_name }}</strong><small data-profile-identity>{{ session.username }} · {{ {'viewer':'只读成员','editor':'记账成员','household_admin':'家庭管理员'}.get(session.role,'家庭成员') }}</small></div></div>
-    <button type="button" class="home-profile-link" data-home-target="settings" aria-label="进入我的">我的 <span aria-hidden="true">›</span></button>
-  </header>
+  <section class="home-account" aria-label="个人信息">
+    <div class="home-account-row">
+      <button type="button" class="home-profile-link" data-home-target="settings" aria-label="进入我的" disabled>
+        <span class="home-avatar" data-profile-avatar aria-hidden="true">{{ session.display_name[:1] }}</span>
+        <span class="home-identity">
+          <strong class="home-display" data-profile-name>{{ session.display_name }}</strong>
+          <span class="home-membership">
+            {% if session.role == 'personal' %}
+            个人账本
+            {% else %}
+            <span data-family-name>{{ household_name }}</span>
+            {% endif %}
+          </span>
+        </span>
+        {% if session.role != 'personal' %}
+        <span class="home-role">{{ role_label }}</span>
+        {% endif %}
+        <svg class="home-profile-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+      </button>
+      {% if session.role != 'personal' %}
+      <div class="view-switch" role="group" aria-label="全局账本视图">
+        <button type="button" data-view="personal" aria-pressed="{{ 'true' if personal_view else 'false' }}" disabled>个人视图</button>
+        <button type="button" data-view="family" aria-pressed="{{ 'false' if personal_view else 'true' }}" disabled>家庭视图</button>
+      </div>
+      {% endif %}
+    </div>
+  </section>
 </div>

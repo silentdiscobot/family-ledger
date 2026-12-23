@@ -7,20 +7,37 @@
   container-type: inline-size;
 }
 .mobile-shell .overview-card { margin-bottom: 14px; }
-.overview-cover {
+.overview-hero {
   position: relative;
   isolation: isolate;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 95% 4%, #d7fff6, transparent 57%),
+              linear-gradient(110deg, #c6edff, #aee8fa 52%, #a9f1e3);
+}
+.overview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px clamp(12px, 4cqw, 18px) 0;
+}
+.overview-title {
+  flex: none;
+  margin: 0;
+  font-size: clamp(16px, 5cqw, 18px);
+  color: #174763;
+  line-height: 1.4;
+}
+.overview-cover {
   display: flex;
   align-items: center;
   justify-content: space-between;
   overflow: hidden;
-  min-height: 160px;
-  padding: 12px clamp(18px, 4cqw, 42px);
+  min-height: 148px;
+  padding: 5px clamp(18px, 4cqw, 42px);
   gap: 10px;
-  background: radial-gradient(ellipse at 95% 4%, #d7fff6, transparent 57%),
-              linear-gradient(110deg, #c6edff, #aee8fa 52%, #a9f1e3);
 }
-.overview-cover::before, .overview-cover::after {
+.overview-hero::before, .overview-hero::after {
   content: "";
   position: absolute;
   z-index: -1;
@@ -32,7 +49,7 @@
   background: #ffffff28;
   transform: rotate(-13deg);
 }
-.overview-cover::after { right: 12%; top: 86%; background: #ffffff30; }
+.overview-hero::after { right: 12%; top: 86%; background: #ffffff30; }
 .overview-total { min-width: 0; }
 .overview-total span { color: var(--text); font-size: 14px; font-weight: 650; }
 .overview-total strong {
@@ -44,7 +61,7 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.overview-total :is(#expenseValue, #mExpense) { color: var(--text); }
+.overview-total #mExpense { color: var(--text); }
 .overview-mascot { position: relative; flex: 0 0 clamp(128px, 33%, 214px); }
 .overview-mascot img { display: block; width: 100%; height: auto; }
 .overview-mascot::before {

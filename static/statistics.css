@@ -1,18 +1,44 @@
-/* The same time control drives the dashboard and mobile statistics. */
-.calendar-weekdays[hidden], .mobile-calendar-weekdays[hidden] { display: none; }
-html[data-page="dashboard"] main, [data-view="dashboard"] { min-width: 0; grid-template-columns: minmax(0,1fr); }
-html[data-page="dashboard"] #pageTitle { font-size: 36px; }
-html[data-page="dashboard"] .topbar { padding-top: 4px; }
+/* Statistics period control and calendar. */
+.mobile-calendar-weekdays[hidden] { display: none; }
 .stats-period, .period-dates, .period-shortcuts, .period-tabs, .period-nav, .period-scope {
   display: flex; align-items: center; gap: 6px;
 }
-.stats-period {
-  justify-content: space-between;
-  padding: 14px 18px;
-  background: #ffffffeb;
-  border: 1px solid #fff;
-  border-radius: 20px;
-  box-shadow: 0 8px 28px #226d9f0c;
+/* Compact time selector inside each statistics card. */
+.stat-card-heading {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; flex-wrap: wrap; margin-bottom: 12px;
+}
+.stat-card-heading h2 { margin: 0; font-size: 18px; color: var(--text); }
+.stats-period { min-width: 0; justify-content: flex-end; }
+.period-dates {
+  max-width: 100%; gap: 2px; padding: 2px;
+  border: 1px solid #dcecf2; border-radius: 12px; background: #f2f8fb;
+}
+.overview-period { min-width: 0; margin-left: auto; }
+.calendar-period { margin: 10px 0 12px; }
+:is(.overview-period,.calendar-period) .stats-period { justify-content: center; }
+:is(.overview-period,.calendar-period) .period-dates {
+  display: grid;
+  grid-template-columns: 36px minmax(0,1fr) 36px;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  max-width: 340px;
+  border-radius: 12px;
+  padding: 2px;
+}
+.overview-period .period-dates {
+  grid-template-columns: 26px minmax(0,1fr) 26px;
+  width: auto;
+  max-width: 100%;
+  gap: 2px;
+  background: #ffffff73;
+  border-color: #ffffffa8;
+}
+.calendar-period .period-dates { background: #f5f9fb; border-color: #e1edf2; max-width: none; }
+[data-stat-panel][aria-busy="true"] :is(.overview-cover,.overview-details,.mobile-calendar,.share-chart,.share-details,.bar-list) {
+  opacity: .55;
+  transition: opacity .15s;
 }
 .stats-period button, .period-dialog button {
   display: inline-flex; align-items: center; justify-content: center;
@@ -26,17 +52,43 @@ html[data-page="dashboard"] .topbar { padding-top: 4px; }
 @media (hover:hover) {
   :is(.stats-period,.period-dialog) button:hover { background-color: #eaf5fa; color: #055b89; }
 }
-.period-dates [data-move] { flex: 0 0 36px; padding: 0; min-height: 36px; border-color: #e1edf4; }
-.period-dates svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.period-dates .period-open { min-width: 150px; padding: 0 6px; gap: 6px; color: #122e46; font-size: 20px; font-weight: 720; }
-.period-open svg { width: 15px; color: #648299; }
+.period-dates [data-move] { flex: 0 0 28px; min-height: 30px; padding: 0; }
+.period-dates svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.period-dates .period-open { min-height: 30px; padding: 0 6px; gap: 5px; color: #175e7b; background: #fff; font-size: 13px; font-weight: 700; white-space: nowrap; }
+.period-open svg { width: 12px; color: #648299; }
+:is(.overview-period,.calendar-period) .period-dates [data-move] {
+  min-height: 34px;
+  border-radius: 9px;
+}
+:is(.overview-period,.calendar-period) .period-dates .period-open {
+  min-height: 34px;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 700;
+}
+:is(.overview-period,.calendar-period) .period-dates .period-open svg { width: 13px; }
+.overview-period .period-dates .period-open {
+  padding-inline: 4px;
+  font-size: 13px;
+  white-space: normal;
+}
+.overview-period .period-dates .period-caption { min-width: 0; overflow-wrap: anywhere; }
+.overview-period .period-dates svg { flex-shrink: 0; }
+.overview-period .period-dates [data-move] { min-height: 32px; }
+.overview-period .period-dates [data-move]:hover,
+.overview-period .period-dates .period-open:hover { background: #ffffffa8; }
 .period-caption, .period-options { font-variant-numeric: tabular-nums; }
-.stats-period[data-unit="week"] .period-open { font-size: 17px; }
+.stats-period[data-unit="week"] .period-open { font-size: 12px; }
+@container (max-width: 310px) {
+  .overview-period .period-dates { grid-template-columns: 23px minmax(0,1fr) 23px; }
+  .overview-period .period-dates .period-open { padding-inline: 2px; gap: 2px; font-size: 12px; }
+}
 .period-shortcuts, .period-tabs { background: #eff5f9; border-radius: 13px; padding: 4px; gap: 2px; }
 .period-shortcuts button, .period-tabs button { flex: 1; min-height: 34px; padding: 0 15px; white-space: nowrap; }
 .period-shortcuts button[aria-pressed="true"], .period-tabs button[aria-pressed="true"] {
   background: #fff; color: #066b9c; box-shadow: 0 2px 7px #204f761a;
 }
+.period-shortcuts { margin: 0 18px 10px; }
 .period-tabs { margin: 2px 18px 0; }
 .period-nav { margin: 12px 18px; justify-content: space-between; }
 .period-nav [data-step] { width: 36px; padding: 0; background: #f4f8fb; font-size: 23px; font-weight: 400; }
@@ -55,24 +107,20 @@ html[data-page="dashboard"] .topbar { padding-top: 4px; }
 .period-options[data-scope="day"] { grid-template-columns: repeat(7,minmax(0,1fr)); gap: 4px; }
 .period-options[data-scope="day"] button { min-height: 40px; }
 .period-options > span { text-align: center; font-size: 13px; color: #587792; padding: 6px 0; }
-:is([data-view="dashboard"],[data-subview="overview"]) .panel { background: #ffffffed; border: 0; box-shadow: 0 8px 28px #226d9f0a; }
-[data-view="dashboard"] .panel-head .eyebrow, .metric-card small { display: none; }
-[data-view="dashboard"] .metric-card, .mobile-shell .metric-grid article {
+[data-subview="overview"] .panel { background: #ffffffed; border: 0; box-shadow: 0 8px 28px #226d9f0a; }
+.mobile-shell .metric-grid article {
   display: grid; align-content: center; gap: 8px; background: #ffffffeb;
   border-radius: 17px; box-shadow: 0 8px 24px #226d9f0b;
 }
-[data-view="dashboard"] .metric-card { min-height: 106px; padding: 16px; }
-.metric-card strong { font-size: clamp(21px,2vw,31px); }
-.metric-card span, .mobile-shell .metric-grid span { font-size: 14px; font-weight: 500; color: #567186; }
-.metric-card strong, .mobile-shell .metric-grid strong { margin: 0; font-variant-numeric: tabular-nums; }
-#incomeValue, #mIncome { color: #0b876e; }
-#expenseValue, #mExpense { color: #cd4257; }
+.mobile-shell .metric-grid span { font-size: 14px; font-weight: 500; color: #567186; }
+.mobile-shell .metric-grid strong { margin: 0; font-variant-numeric: tabular-nums; }
+#mIncome { color: #0b876e; }
+#mExpense { color: #cd4257; }
 .mobile-shell .metric-grid { gap: 10px; }
 .mobile-shell .metric-grid article { min-height: 85px; padding: 14px; }
 [data-module="stats"] .subtabs button.active { background: #0877a6; }
-.dashboard-split { grid-template-columns: minmax(0,1fr) minmax(322px,1.25fr) minmax(0,1fr); }
-.dashboard-split .panel, .expense-share-panel { min-width: 0; align-content: start; }
-.dashboard-split .bar-meta, .metric-card strong, .metric-grid strong, .share-details span { overflow-wrap: anywhere; }
+.expense-share-panel { min-width: 0; align-content: start; }
+.metric-grid strong, .share-details span { overflow-wrap: anywhere; }
 .bar-meta span { font-variant-numeric: tabular-nums; }
 .share-chart { width: 100%; min-width: 0; display: grid; place-items: center; }
 .share-chart .muted { padding: 14px 0; }
@@ -96,52 +144,39 @@ html[data-page="dashboard"] .topbar { padding-top: 4px; }
 .share-amount { text-align:right; color:#385873; overflow-wrap:anywhere; }
 .share-percent { justify-self:end; min-width:54px; max-width:100%; padding:5px 7px; border-radius:8px; text-align:right; color:#23627a; background:#edf6f9; font-size:12px; white-space:nowrap; }
 .finance-calendar:is([data-period="year"],[data-period="day"]) { min-width: 0; }
-[data-period="year"] > .calendar-days, [data-period="year"] > .mobile-calendar-days {
+[data-period="year"] > .mobile-calendar-days {
   grid-template-columns: repeat(4,minmax(0,1fr));
   gap: 8px;
 }
 [data-period="year"] > .mobile-calendar-days { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
-[data-period="year"] :is(.calendar-day,.mobile-calendar-day) {
+[data-period="year"] .mobile-calendar-day {
   min-height: 86px; height: auto; border: 1px solid var(--line); border-radius: 12px;
 }
 [data-period="year"] .mobile-calendar-amounts { font-size: 11px; }
-:is([data-period="year"],[data-period="week"],[data-period="day"]) :is(.calendar-date,.mobile-calendar-date) {
+:is([data-period="year"],[data-period="week"],[data-period="day"]) .mobile-calendar-date {
   width: auto; border-radius: 8px;
 }
-[data-period="day"] > :is(.calendar-days,.mobile-calendar-days) { grid-template-columns: minmax(0,1fr); }
-[data-period="day"] :is(.calendar-day,.mobile-calendar-day) {
+[data-period="day"] > .mobile-calendar-days { grid-template-columns: minmax(0,1fr); }
+[data-period="day"] .mobile-calendar-day {
   display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
   padding: 14px; border: 0; border-radius: 14px; min-height: 72px; height: auto;
 }
-[data-period="day"] :is(.calendar-date,.mobile-calendar-date) { padding: 0 7px; margin: 0; }
-[data-period="day"] :is(.calendar-amounts,.mobile-calendar-amounts) { margin: 0; font-size: 14px; line-height: 1.4; }
-[data-period="day"] :is(.calendar-day,.mobile-calendar-day) strong { margin-left: auto; color: #14769d; }
+[data-period="day"] .mobile-calendar-date { padding: 0 7px; margin: 0; }
+[data-period="day"] .mobile-calendar-amounts { margin: 0; font-size: 14px; line-height: 1.4; }
+[data-period="day"] .mobile-calendar-day strong { margin-left: auto; color: #14769d; }
 .mobile-calendar-head { flex-wrap: wrap; }
-[data-calendar-title] small { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); font-weight: 500; }
 .mobile-calendar-head small { font-size: 12px; }
 .mobile-calendar-head h2 { font-size: 18px; margin: 0; }
-.mobile-shell .stats-period { margin-bottom: 14px; }
 .mobile-shell .metric-grid article { min-width: 0; }
 .mobile-shell .metric-grid span { font-size: 14px; }
-@media (max-width:1180px) {
-  .dashboard-split { grid-template-columns: repeat(2,minmax(0,1fr)); }
-  .dashboard-split .expense-share-panel { grid-column: 2; grid-row: 1 / span 2; }
-}
 @media (max-width:760px) {
-  .dashboard-split { grid-template-columns: minmax(0,1fr); }
-  .dashboard-split .expense-share-panel { grid-column: auto; grid-row: auto; }
-  [data-period="year"] > .calendar-days { grid-template-columns: repeat(3,minmax(0,1fr)); }
-  .stats-period { flex-direction: column; align-items: stretch; padding: 12px; gap: 10px; }
-  .period-dates { justify-content: space-between; }
-  .period-dates .period-open { flex: 1; min-width: 0; font-size: 18px; }
   .period-shortcuts button, .period-tabs button { padding-inline: 0; }
-  .stats-period[data-unit="week"] .period-open { font-size: 14px; padding: 0; }
   .metric-grid strong { font-size: clamp(17px,5.1vw,24px); }
 }
 @media (max-width: 370px) {
-  .stats-period[data-unit="week"] .period-open { font-size: 12px; }
-  .period-dates [data-move] { flex-basis: 30px; }
-  .period-dates .period-open svg { display: none; }
+  .period-dates [data-move] { flex-basis: 24px; }
+  .stat-card-heading { gap: 7px; }
+  .stat-card-heading h2 { font-size: 16px; }
   .mobile-shell .metric-grid article { padding: 12px; }
   .period-shortcuts button { font-size: 13px; }
   .share-detail-head, .share-detail-row { grid-template-columns:10px minmax(0,1fr) minmax(0,auto) 57px; gap:6px; }

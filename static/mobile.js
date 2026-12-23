@@ -9,7 +9,7 @@ const state = {
   dayRecords: [],
   selectedDate: "",
 };
-const roleNames = { household_admin: "家庭管理员", editor: "可记账成员", viewer: "只读成员", super_admin: "超级管理员" };
+const roleNames = { personal: "个人账本", household_admin: "家庭管理员", editor: "可记账成员", viewer: "只读成员", super_admin: "超级管理员" };
 
 const money = new Intl.NumberFormat("zh-CN", {
   style: "currency",
@@ -21,7 +21,12 @@ const currentMonth = localDay().slice(0, 7);
 let selectedMonth = currentMonth;
 let loadSequence = 0;
 let recordsSequence = 0;
-const statsPicker = new StatsPicker(() => load().catch(error => toast(error.message)));
+const statsPickers = new Map(Array.from(document.querySelectorAll("[data-stat-key]"), element => {
+  const key = element.dataset.statKey;
+  return [key, new StatsPicker(element, () => loadStatsPanel(key).catch(error => toast(error.message)))];
+}));
+const statsRequests = new Map();
+const appliedStats = new Map();
 
 function $(selector) {
   return document.querySelector(selector);
@@ -68,7 +73,7 @@ function renderRecords(selector, rows) {
     if (!days.has(item.occurred_on)) days.set(item.occurred_on, []);
     days.get(item.occurred_on).push(item);
   }
-  const editable = canEditTransactions();
+
   el.innerHTML = Array.from(days, ([date, items]) => {
     const totals = { income: 0, expense: 0 };
     for (const item of items) {
@@ -86,6 +91,7 @@ function renderRecords(selector, rows) {
         const amountClass = item.type === "income" ? "income" : item.type === "expense" ? "expense" : "";
         const category = item.category_name || (item.type === "transfer" ? "转账" : "未分类");
         const account = item.type === "transfer" ? `${item.account_name} → ${item.to_account_name || ""}` : item.account_name;
+        const editable = canEditTransactions(item);
         const tag = editable ? "button" : "div";
         return `
           <${tag} class="record-row" ${editable ? `type="button" data-mobile-edit-menu-transaction="${item.id}"` : ""}>
@@ -122,15 +128,18 @@ function renderBarList(selector, rows, labelKey, valueKey, colorKey = "color") {
       .join("") || '<p class="muted">暂无数据。</p>';
 }
 
-function canEditTransactions() {
-  return ["super_admin", "household_admin", "editor"].includes(state.currentUser?.role);
+function canEditTransactions(item) {
+  const user = state.currentUser;
+  if (item && (!item.affects_balance || item.owner_id !== user?.id || item.member_id !== user.member_id)) return false;
+  return ["personal", "household_admin"].includes(user?.role)
+    || (user?.role === "editor" && (!item || item.creator_id === user.id));
 }
 
 function renderMobileDayRecords() {
   const list = $("#mDayRecordsList");
   list.innerHTML = state.dayRecords.length
     ? state.dayRecords.map((item) => `
-        <button class="mobile-day-record" type="button" data-mobile-edit-transaction="${item.id}" ${canEditTransactions() ? "" : "disabled"}>
+        <button class="mobile-day-record" type="button" data-mobile-edit-transaction="${item.id}" ${canEditTransactions(item) ? "" : "disabled"}>
           <span><strong>${esc(item.category_name || (item.type === "transfer" ? "转账" : "未分类"))}</strong><small>${esc(item.account_name)}${item.type === "transfer" && item.to_account_name ? ` → ${esc(item.to_account_name)}` : ""} · ${esc(item.member_name)}${item.note ? ` · ${esc(item.note)}` : ""}</small></span>
           <b class="${item.type === "income" ? "income" : item.type === "expense" ? "expense" : ""}">${item.type === "income" ? "+" : item.type === "expense" ? "-" : ""}${money.format(item.amount)}</b>
         </button>
@@ -160,13 +169,12 @@ function syncMobileEditFields() {
 }
 
 function selectMobileTransactionForEdit(item, source) {
-  if (!item || !canEditTransactions()) return;
+  if (!item || !canEditTransactions(item)) return;
   const form = $("#mEditTransactionForm");
   const field = (name) => form.querySelector(`[name="${name}"]`);
   field("type").value = item.type;
-  field("account_id").innerHTML = optionList(state.accounts);
-  field("to_account_id").innerHTML = optionList(state.accounts);
-  field("member_id").innerHTML = optionList(state.members);
+  field("account_id").innerHTML = optionList(state.accounts.filter(row => !row.historical));
+  field("to_account_id").innerHTML = optionList(state.accounts.filter(row => !row.historical));
   syncMobileEditFields();
   field("id").value = item.id;
   form.dataset.version = item.version;
@@ -176,7 +184,6 @@ function selectMobileTransactionForEdit(item, source) {
   field("account_id").value = item.account_id;
   field("to_account_id").value = item.to_account_id || "";
   syncTransfer(form);
-  field("member_id").value = item.member_id;
   field("occurred_on").value = item.occurred_on;
   field("note").value = item.note || "";
   $("#mTransactionFormTitle").textContent = "修改流水";
@@ -197,11 +204,9 @@ function openCreateMobileDayTransaction(source = "calendar") {
   delete form.dataset.version;
   form.dataset.source = source;
   field("type").value = "expense";
-  field("account_id").innerHTML = optionList(state.accounts);
-  field("to_account_id").innerHTML = optionList(state.accounts);
-  field("member_id").innerHTML = optionList(state.members);
+  field("account_id").innerHTML = optionList(state.accounts.filter(row => !row.historical));
+  field("to_account_id").innerHTML = optionList(state.accounts.filter(row => !row.historical));
   syncMobileEditFields();
-  if (state.currentUser?.member_id) field("member_id").value = state.currentUser.member_id;
   field("occurred_on").value = source === "calendar" ? state.selectedDate : localDay();
   $("#mTransactionFormTitle").textContent = "新增流水";
   $("#mManualEntryTitle").textContent = "手动记账";
@@ -213,16 +218,48 @@ function openCreateMobileDayTransaction(source = "calendar") {
   $("#mEditTransactionDialog").showModal();
 }
 
-function renderStats() {
-  if (!state.summary) return;
-  $("#mIncome").textContent = money.format(state.summary.income);
-  $("#mExpense").textContent = money.format(state.summary.expense);
-  $("#mNet").textContent = money.format(state.summary.net);
-  $("#mWorth").textContent = money.format(state.summary.periodNetWorth);
-  renderShareChart($("#mPie"), $("#mLegend"), state.summary.categoryTotals, money);
-  renderBarList("#mMemberBars", state.summary.memberTotals.map((row) => ({ ...row, color: "#5eead4" })), "name", "expense");
-  renderStatsCalendar($("#mDailyCalendar"), state.summary, money);
-  renderRecords("#mRecent", state.summary.recent || []);
+function renderStatsPanel(key, summary) {
+  if (key === "overview") {
+    state.summary = summary;
+    $("#mIncome").textContent = money.format(summary.income);
+    $("#mExpense").textContent = money.format(summary.expense);
+    $("#mNet").textContent = money.format(summary.net);
+    $("#mWorth").textContent = money.format(summary.periodNetWorth);
+  } else if (key === "categories") {
+    renderShareChart($("#mPie"), $("#mLegend"), summary.categoryTotals, money);
+  } else if (key === "members") {
+    renderBarList("#mMemberBars", summary.memberTotals.map(row => ({ ...row, color: "#5eead4" })), "name", "expense");
+  } else if (key === "calendar") {
+    renderStatsCalendar($("#mDailyCalendar"), summary, money);
+  }
+}
+
+function summaryRequest(cache, query) {
+  if (!cache.has(query)) cache.set(query, api("/api/summary?" + query));
+  return cache.get(query);
+}
+
+async function loadStatsPanel(key, cache = new Map()) {
+  const picker = statsPickers.get(key);
+  const selection = { period: picker.period, date: picker.date };
+  const query = selection.period === "month" ? "month=" + selection.date.slice(0, 7) : picker.query;
+  const sequence = (statsRequests.get(key) || 0) + 1;
+  statsRequests.set(key, sequence);
+  const panel = document.querySelector(`[data-stat-panel="${key}"]`);
+  panel.setAttribute("aria-busy", "true");
+  try {
+    const summary = await summaryRequest(cache, query);
+    if (statsRequests.get(key) !== sequence) return;
+    renderStatsPanel(key, summary);
+    appliedStats.set(key, selection);
+  } catch (error) {
+    if (statsRequests.get(key) !== sequence) return;
+    const previous = appliedStats.get(key);
+    if (previous) picker.select(previous.period, previous.date, false);
+    throw error;
+  } finally {
+    if (statsRequests.get(key) === sequence) panel.removeAttribute("aria-busy");
+  }
 }
 
 function renderSettings() {
@@ -236,7 +273,7 @@ function renderSettings() {
     $("#mBudgetPercent").textContent = `${percent}%`;
     $("#mBudgetHint").textContent = budgetAmount > 0 && spent > budgetAmount ? "该月超出预算 " + money.format(spent - budgetAmount) : budgetAmount > 0 ? `该月预算还剩 ${money.format(Math.max(budgetAmount - spent, 0))}` : "设置预算后可追踪该月支出。";
   }
-  const canManage = state.currentUser.role !== "viewer";
+  const canManage = ["personal", "household_admin"].includes(state.currentUser.role);
   $("#mBudgetList").innerHTML = state.budgets.map(item => {
     const category = state.categories.find(row => row.id === item.category_id);
     const button = canManage ? `<button class="manage-edit" type="button" data-family-open="${category ? "categoryBudget" : "totalBudget"}" data-budget-category="${item.category_id || ""}">调整</button>` : "";
@@ -255,17 +292,16 @@ function renderSettings() {
   }
   $("#mMemberList").innerHTML = state.members.map(item => {
     const myself = item.id === state.currentUser.member_id;
-    const remove = admin && !myself && !state.users.some(user => user.member_id === item.id)
+    const remove = admin && !item.retired && !myself && !state.users.some(user => user.member_id === item.id)
       ? `<button type="button" data-delete-member="${item.id}" aria-haspopup="dialog" aria-controls="familyRemovalDialog">移除</button>` : "";
     const edit = admin || myself ? `<button class="manage-edit" type="button" data-family-open="editMember" data-member-id="${item.id}">编辑</button>` : "";
-    return familyRow(item.name, item.role + (myself ? " · 我" : ""), edit + remove);
+    return familyRow(item.name, (item.retired ? "已退出" : item.role) + (myself ? " · 我" : ""), edit + remove);
   }).join("") || '<p class="muted">暂无成员</p>';
-  const loginUsers = admin ? state.users : [state.currentUser];
-  $("#mUserList").innerHTML = loginUsers.map(item => {
+  if (admin) $("#mUserList").innerHTML = state.users.map(item => {
     const own = item.id === state.currentUser.id;
-    const remove = admin && item.id !== state.currentUser.id && item.role !== "super_admin"
-      ? `<button type="button" data-delete-user="${item.id}" aria-haspopup="dialog" aria-controls="familyRemovalDialog">删除</button>` : "";
-    const edit = item.role !== "super_admin" ? `<button class="manage-edit" type="button" data-family-open="editLogin" data-user-id="${item.id}">编辑</button>` : "";
+    const remove = !own && item.role !== "super_admin"
+      ? `<button type="button" data-delete-user="${item.id}" aria-haspopup="dialog" aria-controls="familyRemovalDialog">移除</button>` : "";
+    const edit = !own && item.role !== "super_admin" ? `<button class="manage-edit" type="button" data-family-open="editLogin" data-user-id="${item.id}">授权</button>` : "";
     return familyRow(item.display_name, [item.username, item.member_name, roleNames[item.role], own ? "当前账号" : "", item.enabled === 0 ? "已停用" : ""].filter(Boolean).join(" · "), edit + remove);
   }).join("") || '<p class="muted">暂无登录账号</p>';
   const accountTotal = state.accounts.reduce((sum, item) => sum + item.balance, 0);
@@ -287,8 +323,6 @@ function renderAll() {
   document.querySelectorAll("[data-profile-avatar]").forEach(el => el.textContent = Array.from(state.currentUser.display_name)[0]);
   document.querySelectorAll("[data-profile-username]").forEach(el => el.textContent = state.currentUser.username);
   document.querySelectorAll("[data-profile-wechat-status]").forEach(el => el.hidden = !state.currentUser.wechat_bound);
-  document.querySelectorAll("[data-profile-identity]").forEach(el => el.textContent = `${state.currentUser.username} · ${roleNames[state.currentUser.role]}`);
-  renderStats();
   renderSettings();
   renderSelects();
   enforceRole(state.currentUser);
@@ -308,15 +342,15 @@ async function loadMobileRecords() {
 
 async function load() {
   const sequence = ++loadSequence;
-  const stats = api("/api/summary?" + statsPicker.query);
-  const sameMonth = statsPicker.period === "month" && statsPicker.date.slice(0, 7) === selectedMonth;
-  const [bootstrap, summary, budget] = await Promise.all([
+  const cache = new Map();
+  const stats = Promise.all(Array.from(statsPickers.keys(), key => loadStatsPanel(key, cache)));
+  const [bootstrap, budget] = await Promise.all([
     api("/api/bootstrap?month=" + selectedMonth),
+    summaryRequest(cache, "month=" + selectedMonth),
     stats,
-    sameMonth ? stats : api("/api/summary?month=" + selectedMonth),
   ]);
   if (sequence !== loadSequence) return;
-  Object.assign(state, bootstrap, { summary, budgetExpense: budget.expense });
+  Object.assign(state, bootstrap, { budgetExpense: budget.expense });
   renderAll();
   await loadMobileRecords();
 }
@@ -336,6 +370,7 @@ function showModule(target) {
 moduleTabs.forEach(tab => tab.addEventListener("click", () => showModule(tab.dataset.moduleTarget)));
 document.querySelectorAll("[data-home-target]").forEach(button => {
   button.addEventListener("click", () => showModule(button.dataset.homeTarget));
+  button.disabled = false;
 });
 
 function showSubview(wrapper, key) {
@@ -435,7 +470,7 @@ document.addEventListener("click", event => {
     form.querySelector(".family-error").textContent = "";
     delete form.dataset.targetId;
     if (dialog.id === "renameFamily") form.elements.name.value = state.household.name;
-    if (dialog.id === "addLogin") form.elements.member_id.innerHTML = optionList(state.members);
+    if (dialog.id === "addLogin") form.elements.member_id.innerHTML = optionList(state.members.filter(row => !row.retired && !state.users.some(u => u.member_id === row.id)));
     if (dialog.id === "editCategoryColor") {
       const item = state.categories.find(row => row.id === Number(button.dataset.categoryId));
       if (!item || !canEditTransactions()) return toast("当前分类无法修改，请刷新后重试");
@@ -458,15 +493,21 @@ document.addEventListener("click", event => {
     if (dialog.id === "editLogin") {
       const id = Number(button.dataset.userId || state.currentUser.id);
       const own = id === state.currentUser.id;
+      dialog.querySelector("h2").textContent = own ? "账号与密码" : "设置家庭权限";
       const item = own ? state.currentUser : state.users.find(row => row.id === id);
       if (!item) return toast("账号不存在，请刷新后重试");
       form.dataset.targetId = item.id;
       form.elements.username.value = item.username;
       form.elements.display_name.value = item.display_name;
-      form.elements.member_id.innerHTML = optionList(state.members);
+      form.elements.member_id.innerHTML = optionList(state.members.filter(row => !row.retired));
       form.elements.member_id.value = item.member_id;
       form.elements.role.value = item.role;
       form.querySelectorAll("[data-other-account-field]").forEach(label => { label.hidden = own; label.querySelector("select").disabled = own; });
+      for (const input of form.querySelectorAll("input,select[name=member_id]")) {
+        if (input.name === "unlink_wechat") continue;
+        input.closest("label").hidden = !own || input.name === "member_id";
+        input.disabled = !own || input.name === "member_id";
+      }
       form.querySelector("[data-own-account-field]").hidden = !own;
       form.elements.current_password.disabled = !own;
       const canUnlink = own && state.currentUser.wechat_bound;
@@ -482,7 +523,7 @@ document.addEventListener("click", event => {
     dialog.showModal();
     if (dialog.id === "editCategoryColor") {
       (form.querySelector('[data-category-color][aria-pressed="true"]') || form.querySelector("[data-category-color]")).focus({ preventScroll: true });
-    } else form.querySelector("input,select").focus();
+    } else form.querySelector("input:enabled,select:enabled")?.focus();
 });
 $("#mBudgetCategory").addEventListener("change", event => {
   event.currentTarget.form.elements.amount.value = state.budgets.find(row => String(row.category_id) === event.currentTarget.value)?.amount ?? "";
@@ -535,7 +576,7 @@ document.querySelectorAll(".family-dialog").forEach(dialog => {
 
 bindImport($("#mImportForm"), load, toast);
 
-bindStatsCalendar($("#mDailyCalendar"), statsPicker, openMobileDayRecords, toast);
+bindStatsCalendar($("#mDailyCalendar"), statsPickers.get("calendar"), openMobileDayRecords, toast);
 
 $("#mDayRecordsDialog").addEventListener("click", (event) => {
   const editButton = event.target.closest("[data-mobile-edit-transaction]");
@@ -589,7 +630,10 @@ $("#mEditTransactionForm").addEventListener("submit", async (event) => {
     $("#mEditTransactionDialog").close();
     toast(id ? "流水已更新" : "流水已新增");
     const fromCalendar = $("#mEditTransactionForm").dataset.source === "calendar";
-    if (fromCalendar) statsPicker.select(statsPicker.period, data.occurred_on, false);
+    if (fromCalendar) {
+      const picker = statsPickers.get("calendar");
+      picker.select(picker.period, data.occurred_on, false);
+    }
     await load();
     if (fromCalendar) await openMobileDayRecords(data.occurred_on);
   } catch (error) {
@@ -624,6 +668,21 @@ $("#mDeleteEditingTransaction").addEventListener("click", () => {
 
 bindRecordFilter($("#mFilterForm"), loadMobileRecords);
 
+const viewButtons = document.querySelectorAll("[data-view]");
+viewButtons.forEach(button => {
+  button.addEventListener("click", async () => {
+    if (button.getAttribute("aria-pressed") === "true") return;
+    viewButtons.forEach(item => item.disabled = true);
+    try {
+      await api("/api/me/active-ledger", {method:"POST", body:JSON.stringify({kind:button.dataset.view})});
+      location.replace("/mobile");
+    } catch (error) {
+      viewButtons.forEach(item => item.disabled = false);
+      toast(error.message);
+    }
+  });
+});
+
 const familyRemovalDialog = $("#familyRemovalDialog");
 const familyRemovalCancel = familyRemovalDialog.querySelector("[data-family-removal-cancel]");
 const familyRemovalConfirm = familyRemovalDialog.querySelector("[data-family-removal-confirm]");
@@ -632,15 +691,15 @@ let pendingFamilyRemoval;
 
 function confirmFamilyRemoval(button, isMember) {
   const name = button.closest(".family-row").querySelector("strong").textContent;
-  const action = isMember ? "确认移除" : "确认删除";
+  const action = isMember ? "确认移除" : "确认移除";
   pendingFamilyRemoval = {
     path: isMember ? "/api/members/" + button.dataset.deleteMember : "/api/member-accounts/" + button.dataset.deleteUser,
     action,
-    success: isMember ? "成员已移除" : "登录账号已删除",
+    success: isMember ? "成员已移除" : "已移出家庭",
   };
-  $("#familyRemovalTitle").textContent = isMember ? "移除家庭成员" : "删除登录账号";
-  $("#familyRemovalMessage").textContent = isMember ? `确定移除家庭成员“${name}”？` : `确定删除“${name}”的登录账号？`;
-  $("#familyRemovalHint").textContent = isMember ? "移除后，该成员将从家庭成员列表中删除。" : "该账号将无法继续登录，家庭账本及成员记录仍会保留。";
+  $("#familyRemovalTitle").textContent = isMember ? "移除家庭成员" : "移出家庭";
+  $("#familyRemovalMessage").textContent = isMember ? `确定移除家庭成员“${name}”？` : `确定将“${name}”移出家庭？`;
+  $("#familyRemovalHint").textContent = isMember ? "移除后，该成员将从家庭成员列表中删除。" : "立即取消家庭访问，保留账号和家庭历史。本人可在 30 天内领取个人数据。";
   familyRemovalConfirm.textContent = action;
   familyRemovalError.textContent = "";
   familyRemovalDialog.showModal();
@@ -695,7 +754,10 @@ document.addEventListener("click", async (event) => {
 bindEntry(load, toast);
 bindExport(toast);
 bindTransfer($("#mEditTransactionForm"));
-load().catch(() => toast("加载失败，请重新登录"));
+// Let requests for the initial view finish before changing the session's ledger view.
+load().catch(() => toast("加载失败，请重新登录")).finally(() => {
+  viewButtons.forEach(button => button.disabled = false);
+});
 
 // Keep the small still image visible while the next animation loads.
 const homeRabbit = $("#homeRabbit");
@@ -711,7 +773,7 @@ function scheduleRabbit() {
     rabbitLoading = true;
     const index = rabbitIndex % 4 + 1;
     const next = new Image();
-    next.src = `/static/home-rabbit-${index}-clear-v2.webp`;
+    next.src = `/static/home-rabbit-${index}-clear-v2.webp?v=3`;
     try {
       await next.decode();
       if (!document.hidden && !reducedMotion.matches && $('[data-module="home"]').classList.contains("active")) {

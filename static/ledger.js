@@ -1,4 +1,4 @@
-// Shared by the desktop, mobile and administrator pages.
+// Ledger page helpers.
 async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
@@ -144,6 +144,8 @@ function bindRecordFilter(form, applyFilters) {
     range.value = applied.range || "month";
     start.value = applied.start || "";
     end.value = applied.end || "";
+    const memberField = sheet.querySelector('[data-options="member_id"]').closest("fieldset");
+    memberField.hidden = memberField.disabled = document.querySelector(".mobile-shell")?.dataset.ledgerView === "personal";
     const type = form.elements.type.value;
     const categories = sheet.querySelector('[data-options="category_id"]');
     categories.closest("fieldset").hidden = type === "transfer";
@@ -207,6 +209,8 @@ function bindRecordFilter(form, applyFilters) {
     }
     refresh();
   });
+
+
 }
 
 function syncTransfer(form) {
@@ -249,9 +253,8 @@ function updateEntryKind(form) {
 function renderEntry(state) {
   const form = document.querySelector('[data-entry="manual"]');
   const fields = form.elements;
-  entryOptions(fields.account_id, state.accounts);
-  entryOptions(fields.to_account_id, state.accounts);
-  entryOptions(fields.member_id, state.members, state.currentUser?.member_id);
+  entryOptions(fields.account_id, state.accounts.filter(item => !item.historical));
+  entryOptions(fields.to_account_id, state.accounts.filter(item => !item.historical));
   fields.occurred_on.value ||= localDay();
   updateEntryKind(form);
 }
@@ -435,14 +438,17 @@ function bindExport(notify) {
 
 function enforceRole(user) {
   const admin = ["household_admin", "super_admin"].includes(user.role);
+  if (!admin && user.role !== "personal") {
+    document.querySelectorAll('[data-entry-open="importEntryDialog"], [data-export-open]').forEach(el => el.hidden = true);
+  }
   if (!admin) {
-    document.querySelectorAll("[data-delete-member], [data-delete-user], form[id$='MemberForm'], #memberForm, #memberAccountForm, #mMemberAccountForm, #householdNameForm, #mHouseholdNameForm")
+    document.querySelectorAll("[data-delete-member], [data-delete-user], form[id$='MemberForm'], #mMemberAccountForm, #mHouseholdNameForm")
       .forEach(el => el.hidden = true);
   }
   document.querySelectorAll(".compose, [data-import-panel]").forEach(el => el.hidden = user.role === "viewer");
   document.querySelectorAll("[data-readonly]").forEach(el => el.hidden = user.role !== "viewer");
   if (user.role === "viewer") {
-    document.querySelectorAll("form[id]:not(#filterForm):not(#mFilterForm):not(#mLoginEditForm):not(#mMemberEditForm), [data-edit-menu-transaction], [data-mobile-edit-menu-transaction], [data-delete-transaction], [data-generate], [data-generate-recurring]")
+    document.querySelectorAll("form[id]:not(#mFilterForm):not(#mLoginEditForm):not(#mMemberEditForm), [data-mobile-edit-menu-transaction], [data-delete-transaction], [data-generate], [data-generate-recurring]")
       .forEach(el => el.hidden = true);
   }
 }

@@ -299,3 +299,6 @@
   .family-login-captcha .captcha-btn { min-height: 46px; }
   .family-login-card .primary-btn { min-height: 48px; }
 }
+
+.wx-create {margin-top:16px;color:#17628b;font-size:14px;cursor:pointer}
+.wx-create form {margin-top:12px}

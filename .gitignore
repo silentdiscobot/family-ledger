@@ -6,3 +6,4 @@ family_ledger.db-*
 .DS_Store
 .env
 /data/
+/logs/

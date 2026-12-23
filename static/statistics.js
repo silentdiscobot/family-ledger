@@ -50,7 +50,7 @@ function statsCaption(period, key) {
   return start.replaceAll("-", "/") + " – " + end.slice(start.slice(0, 4) === end.slice(0, 4) ? 5 : 0).replaceAll("-", "/");
 }
 
-// One page of choices, shared by desktop and mobile. Week entries use a
+// One page of choices, used by the statistics page. Week entries use a
 // date in the displayed month, including for weeks spanning two months.
 function periodChoices(scope, key) {
   const [year, month, day] = key.split("-").map(Number);
@@ -75,21 +75,20 @@ function periodChoices(scope, key) {
 }
 
 class StatsPicker {
-  constructor(onChange) {
+  constructor(el, onChange) {
     this.period = "month";
     this.date = localDay();
     this.onChange = onChange;
-    this.el = document.querySelector(".stats-period");
-    this.dialog = document.querySelector("#statsDateDialog");
+    this.el = el;
+    this.dialog = document.getElementById(el.querySelector(".period-open").getAttribute("aria-controls"));
     this.year = this.dialog.querySelector('[data-part="year"]');
     this.month = this.dialog.querySelector('[data-part="month"]');
     this.month.replaceChildren(...Array.from({length: 12}, (_, i) => new Option((i + 1) + "月", i + 1)));
     this.el.addEventListener("click", event => {
       const button = event.target.closest("button");
       if (!button) return;
-      const { quick, move } = button.dataset;
+      const { move } = button.dataset;
       if (move) this.select(this.period, shiftPeriod(this.period, this.date, Number(move)));
-      else if (quick && quick !== "custom") this.select(quick, localDay());
       else {
         this.browse(this.period, this.date);
         this.dialog.showModal();
@@ -102,8 +101,11 @@ class StatsPicker {
     this.dialog.addEventListener("click", event => {
       const button = event.target.closest("button");
       if (!button) return;
-      const { scope, step, key } = button.dataset;
-      if (scope) this.browse(scope, this.cursor);
+      const { scope, step, key, quick } = button.dataset;
+      if (quick) {
+        this.dialog.close();
+        this.select(quick, localDay());
+      } else if (scope) this.browse(scope, this.cursor);
       else if (step) this.browse(this.scope, this.pageDate(Number(step)));
       else if (key) {
         this.dialog.close();
@@ -184,7 +186,7 @@ class StatsPicker {
     const [previous, next] = statsArrows[period];
     this.el.dataset.unit = period;
     const active = isCurrentPeriod(period, date, localDay()) ? period : "custom";
-    for (const button of this.el.querySelectorAll("[data-quick]")) {
+    for (const button of this.dialog.querySelectorAll("[data-quick]")) {
       button.setAttribute("aria-pressed", String(button.dataset.quick === active));
     }
     for (const button of this.el.querySelectorAll("[data-move]")) {
@@ -214,41 +216,35 @@ function calendarTotals(summary) {
 function renderStatsCalendar(calendar, summary, money) {
   const { period, start, end } = summary;
   const totals = calendarTotals(summary);
-  const mobile = calendar.id === "mDailyCalendar";
-  const prefix = mobile ? "mobile-calendar-" : "calendar-";
   const today = localDay();
   const yearMode = period === "year";
   const caption = statsCaption(period, start);
   const title = { year: "每月收支", month: "每日收支日历", week: "一周收支", day: "当日收支" }[period];
   const heading = document.querySelector("[data-calendar-title]");
-  const range = document.createElement("small");
-  range.textContent = caption;
-  heading.replaceChildren(title, range);
+  heading.textContent = title;
   const container = calendar.parentElement;
   container.dataset.period = period;
   container.setAttribute("aria-label", caption + " " + title);
   calendar.previousElementSibling.hidden = yearMode || period === "day";
-  const compact = mobile && (period === "month" || period === "week");
+  const compact = period === "month" || period === "week";
   const shortAmount = cents => cents < 1000000 ? String(cents / 100) : Number((cents / 1000000).toFixed(1)) + "万";
   const cells = [];
   if (period === "month") {
     const offset = (statsDate(start).getUTCDay() + 6) % 7;
-    for (let i = 0; i < offset; i++) cells.push(`<div class="${prefix}day is-empty" aria-hidden="true"></div>`);
+    for (let i = 0; i < offset; i++) cells.push(`<div class="mobile-calendar-day is-empty" aria-hidden="true"></div>`);
   }
-  const incomeClass = mobile ? "is-income" : "calendar-income";
-  const expenseClass = mobile ? "is-expense" : "calendar-expense";
   function addCell(key, label) {
     const { income, expense } = totals.get(key) || { income: 0, expense: 0 };
     const plus = "+" + money.format(income / 100);
     const minus = "−" + money.format(expense / 100);
     const isToday = today.startsWith(key) ? " is-today" : "";
     const attr = yearMode ? "data-jump-month" : "data-calendar-date";
-    cells.push(`<button type="button" class="${prefix}day${isToday}" ${attr}="${key}"
+    cells.push(`<button type="button" class="mobile-calendar-day${isToday}" ${attr}="${key}"
       aria-label="查看 ${key} ${yearMode ? "月度统计" : "流水"}，收入 ${plus}，支出 ${minus}">
-      <span class="${prefix}date">${label}</span>
-      <span class="${prefix}amounts">
-        ${income || period === "day" ? `<span class="${incomeClass}">${compact ? "+" + shortAmount(income) : plus}</span>` : ""}
-        ${expense || period === "day" ? `<span class="${expenseClass}">${compact ? "−" + shortAmount(expense) : minus}</span>` : ""}
+      <span class="mobile-calendar-date">${label}</span>
+      <span class="mobile-calendar-amounts">
+        ${income || period === "day" ? `<span class="is-income">${compact ? "+" + shortAmount(income) : plus}</span>` : ""}
+        ${expense || period === "day" ? `<span class="is-expense">${compact ? "−" + shortAmount(expense) : minus}</span>` : ""}
         ${!income && !expense && yearMode ? "<span>—</span>" : ""}
       </span>
       ${period === "day" ? "<strong>查看流水 ›</strong>" : ""}

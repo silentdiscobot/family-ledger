@@ -46,17 +46,18 @@ def fields(tx):
         "category": tx["category_name"] or "", "account": tx["account_name"],
         "member": tx["member_name"], "note": tx["note"] or "",
         "to_account": (tx["to_account_name"] or "") if tx["type"] == "transfer" else "",
-        "format": "ledger-v2",
+        "format": "ledger-v2", "mode": "普通" if tx.get("affects_balance", 1) else "历史",
     }
 
 
 def export_csv(records):
     output = StringIO(newline="")
     writer = csv.writer(output)
-    writer.writerow(CSV_COLUMNS)
+    columns = CSV_COLUMNS + (("mode",) if any(not r.get("affects_balance", 1) for r in records) else ())
+    writer.writerow(columns)
     for tx in records:
         row = fields(tx)
-        writer.writerow([csv_text(row[key]) for key in CSV_COLUMNS])
+        writer.writerow([csv_text(row[key]) for key in columns])
     return output.getvalue().encode("utf-8-sig")
 
 
@@ -66,7 +67,10 @@ def export_excel(records):
     sheet.title = "家庭流水"
     sheet.freeze_panes = "A2"
     sheet.sheet_view.showGridLines = False
-    sheet.append(list(COLUMNS.values()))
+    columns = COLUMNS.copy()
+    if any(not r.get("affects_balance", 1) for r in records):
+        columns["mode"] = "记账模式"
+    sheet.append(list(columns.values()))
     sheet.row_dimensions[1].height = 26
     for cell, width in zip(sheet[1], (16, 11, 23, 18, 22, 22, 16, 48)):
         sheet.column_dimensions[cell.column_letter].width = width
@@ -78,7 +82,7 @@ def export_excel(records):
     for number, tx in enumerate(records, 2):
         row = fields(tx)
         row.update(type=KINDS[row["type"]], date=date.fromisoformat(row["date"]), amount=tx["amount"])
-        for index, key in enumerate(COLUMNS, 1):
+        for index, key in enumerate(columns, 1):
             value = row[key]
             cell = sheet.cell(number, index, printable(value) if isinstance(value, str) else value)
             if isinstance(row[key], str):
@@ -92,7 +96,7 @@ def export_excel(records):
                 cell.alignment = wrapped
             if number % 2 == 0:
                 cell.fill = stripe
-    sheet.auto_filter.ref = f"A1:{get_column_letter(len(COLUMNS))}{sheet.max_row}"
+    sheet.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{sheet.max_row}"
     stream = BytesIO()
     book.save(stream)
     return stream.getvalue()
@@ -149,6 +153,7 @@ def csv_rows(content):
 
 def read_records(source, excel=False):
     aliases = {label: key for key, label in COLUMNS.items()}
+    aliases["记账模式"] = "mode"
     header = None
     for number, values in source:
         if not any(v.strip() for v in values):

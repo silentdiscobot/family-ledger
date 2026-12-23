@@ -7,4 +7,5 @@
 .env
 .env.*
 data
+logs
 qa

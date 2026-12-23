@@ -10,11 +10,11 @@
   <dl class="profile-facts">
     <div>
       <span class="profile-fact-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/></svg></span>
-      <div><dt>家庭名称</dt><dd data-family-name>{{ household_name }}</dd></div>
+      <div><dt>当前视图</dt><dd>{{ "个人" if personal_view else "家庭" }} · <span data-family-name>{{ household_name }}</span></dd></div>
     </div>
     <div>
       <span class="profile-fact-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 8 4v5c0 4.5-3.2 7.5-8 9-4.8-1.5-8-4.5-8-9V7Z"/><path d="m8.5 12 2.4 2.4 4.7-4.9"/></svg></span>
-      <div><dt>身份</dt><dd>{{ {'viewer':'只读成员','editor':'记账成员','household_admin':'家庭管理员'}.get(session.role,'家庭成员') }}</dd></div>
+      <div><dt>身份</dt><dd>{{ role_label }}</dd></div>
     </div>
   </dl>
   <img class="profile-banner-rabbit" src="{{ url_for('static', filename='login-rabbit-coin-v1.png') }}" width="287" height="350" loading="lazy" alt="">

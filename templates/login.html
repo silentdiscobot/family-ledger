@@ -53,13 +53,17 @@
         </div>
         {% else %}
         {% if wechat_binding %}
-          <div class="wechat-binding-notice"><strong>微信授权成功</strong><small>登录现有家庭账号完成绑定，之后即可使用微信登录。</small></div>
+          <div class="wechat-binding-notice"><strong>微信授权成功</strong><small>已有账号请在下方绑定，保留原账本。</small></div>
         {% endif %}
         <form class="login-form" method="post" action="{{ url_for('login', method=login_method) }}">
           <input type="hidden" name="_csrf" value="{{ csrf_token }}">
           {% if wechat_binding %}<input type="hidden" name="bind_wechat" value="1">{% endif %}
           <label class="family-login-field"><span>账号</span><input name="username" autocomplete="username" placeholder="请输入用户名" required></label>
           <label class="family-login-field"><span>密码</span><input name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required></label>
+          {% if change %}
+          <label class="family-login-field"><span>新密码</span><input name="new_password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+          <label class="family-login-field"><span>确认</span><input name="confirm_password" type="password" autocomplete="new-password" required></label>
+          {% endif %}
           <div class="captcha-row family-login-captcha">
             <label class="family-login-field" for="loginCaptcha"><span>验证码</span><input id="loginCaptcha" name="captcha" autocomplete="off" placeholder="请输入" required></label>
             <button class="captcha-btn" type="button" title="刷新验证码" aria-label="刷新验证码">
@@ -68,6 +72,24 @@
           </div>
           <button class="primary-btn" type="submit">{% if wechat_binding %}绑定并登录{% else %}登录{% endif %} <span aria-hidden="true">→</span></button>
         </form>
+        {% if wechat_binding %}
+        <details class="wx-create"><summary>首次使用？创建个人账号</summary>
+          <form class="login-form" method="post" action="/login/wechat/create">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <label class="family-login-field"><span>姓名</span><input name="name" placeholder="2 至 12 个汉字" required></label>
+            <button type="submit" class="primary-btn">创建并进入个人账本</button>
+          </form>
+        </details>
+        {% elif show_recovery %}
+        <details class="wx-create"><summary>使用恢复码找回账号</summary>
+          <form class="login-form" method="post" action="/login/recover">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <label class="family-login-field"><span>恢复码</span><input name="code" autocomplete="off" required></label>
+            <label class="family-login-field"><span>新密码</span><input type="password" name="new_password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+            <button type="submit" class="primary-btn">重设密码并登录</button>
+          </form>
+        </details>
+        {% endif %}
         {% endif %}
       </section>
     </main>

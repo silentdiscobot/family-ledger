@@ -4,7 +4,7 @@
       <h2>导入流水</h2>
       <a href="/api/import/template.xlsx" download>下载 Excel 模板</a>
     </div>
-    <form id="{{ 'mImportForm' if mobile else 'importForm' }}" enctype="multipart/form-data">
+    <form id="mImportForm" enctype="multipart/form-data">
       <div class="import-source">
         <label class="file-drop">
           <input type="file" name="file" accept=".csv,.xlsx" aria-label="选择流水文件">
@@ -15,7 +15,7 @@
         <textarea name="csv" aria-label="CSV 文本" rows="5" placeholder="日期,类型,金额,分类,账户,成员,备注,转入账户" hidden></textarea>
         <button class="flow-link" data-toggle-source type="button">改用粘贴 CSV 文本</button>
       </div>
-      <p class="flow-hint">账户、分类和成员请使用账本中的名称。Excel 仅读取第一张工作表，金额填写正数。</p>
+      <p class="flow-hint">仅可导入本人流水，成员请填写自己在家庭中的名称。Excel 仅读取第一张工作表，金额填写正数。</p>
       <div data-preview hidden>
         <strong></strong>
         <dl>

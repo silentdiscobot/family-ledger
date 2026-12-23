@@ -4,6 +4,8 @@
   --line: rgba(125, 188, 232, 0.34);
   --blue: #38bdf8;
   --cyan: #5eead4;
+  --tab-height: 72px;
+  --tab-space: calc(var(--tab-height) + env(safe-area-inset-bottom));
 }
 
 * {
@@ -29,7 +31,7 @@ textarea {
 
 .mobile-shell {
   min-height: 100vh;
-  padding: 18px 14px 92px;
+  padding: 18px 14px calc(var(--tab-space) + 18px);
 }
 
 .mobile-header {
@@ -386,10 +388,15 @@ textarea {
   bottom: max(12px, env(safe-area-inset-bottom));
   z-index: 5;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
   padding: 8px;
   border-radius: 24px;
+}
+.bottom-tabs button { padding-inline: 2px; cursor: pointer; }
+@media (max-width: 420px) {
+  .bottom-tabs { gap: 4px; }
+  .bottom-tabs button { font-size: clamp(12px, 3.6vw, 14px); white-space: nowrap; }
 }
 
 .stack-form {
@@ -717,9 +724,7 @@ button.record-row:focus-visible { outline:2px solid #147a95; outline-offset:-3px
   text-shadow: -115px 62px 0 #fff;
   pointer-events: none;
 }
-.entry-hero-art picture { display: block; width: 100%; height: 100%; overflow: hidden; }
-.entry-hero-art img { display: block; width: 100%; height: 100%; object-fit: cover; }
-@media (prefers-reduced-motion: reduce) { .entry-hero-art img { object-fit: contain; } }
+.entry-hero-art img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .compose .entry-hero .stack-form { gap: 12px; }
 .entry-hero textarea {
   display: block;
@@ -802,7 +807,6 @@ button.record-row:focus-visible { outline:2px solid #147a95; outline-offset:-3px
 }
 .entry-choice-art { display: block; height: clamp(99px, 28vw, 142px); min-width: 0; overflow: hidden; }
 .entry-choice-art img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.entry-choice-import .entry-choice-art img { object-fit: cover; }
 .entry-choice-copy { display: block; padding-inline: 1px; }
 .entry-choice strong { display: block; font-size: clamp(17px, 4.7vw, 21px); line-height: 1.25; letter-spacing: -.025em; }
 .entry-choice small { display: block; color: currentColor; opacity: .78; font-size: 12px; margin-top: 6px; line-height: 1.4; }
@@ -820,7 +824,6 @@ button.record-row:focus-visible { outline:2px solid #147a95; outline-offset:-3px
 .import-entry-dialog .entry-workflow-head { background: linear-gradient(115deg, #e0f6fc, #d4f5f1); }
 .entry-workflow-head h2 { color: #234d6a; font-size: 23px; }
 .entry-workflow-head img { display: block; width: 100%; height: 65px; object-fit: contain; }
-.import-entry-dialog .entry-workflow-head img { object-fit: cover; }
 .entry-workflow-head button { background: #ffffffc9; }
 .compose .manual-entry-dialog .stack-form { gap: 14px; }
 .compose .manual-entry-dialog .stack-form .form-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -950,7 +953,7 @@ button.record-row:focus-visible { outline:2px solid #147a95; outline-offset:-3px
 .mobile-toast {
   position: fixed;
   left: 50%;
-  bottom: 96px;
+  bottom: calc(var(--tab-space) + 24px);
   z-index: 8;
   max-width: calc(100vw - 40px);
   padding: 10px 14px;

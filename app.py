@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+if __name__ == "__main__":
+    from app import run
+    run()
+    raise SystemExit
+
 import hmac
 import json
 import secrets
@@ -20,6 +25,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from ledger_files import MIME, csv_rows, decode_csv, excel_rows, export_csv, export_excel, read_records
 from ledger_reports import export_pdf, export_word
+from ledger_logs import install_logs
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -37,6 +43,7 @@ app.config.update(
     WECHAT_OA_APP_SECRET=os.environ.get("LEDGER_WECHAT_OA_APP_SECRET", ""),
     WECHAT_CALLBACK_URL=os.environ.get("LEDGER_WECHAT_CALLBACK_URL", ""),
 )
+install_logs(app, DB_PATH.parent / "logs")
 IDLE_TIMEOUT_SECONDS = 30 * 60
 CHINESE_NAME_RE = re.compile(r"^[\u4e00-\u9fff]{2,12}$")
 ENGLISH_USERNAME_RE = re.compile(r"^[A-Za-z]{3,24}$")
@@ -48,11 +55,13 @@ class InvalidInput(ValueError):
 
 @app.errorhandler(InvalidInput)
 def invalid_input(error):
+    g.log_error = "invalid_input"
     return jsonify(error=str(error)), 400
 
 
 @app.errorhandler(sqlite3.IntegrityError)
 def integrity_error(error):
+    g.log_error = "integrity_error"
     return jsonify(error="记录重复或关联数据不存在，请刷新后重试"), 409
 
 
@@ -144,7 +153,7 @@ def add_no_store_headers(response: Response) -> Response:
     response.headers["Pragma"] = "no-cache"
     response.headers["Expires"] = "0"
     if (request.endpoint == "static" and response.status_code in (200, 304)
-            and re.fullmatch(r"home-rabbit-(?:still-clear-v2\.png|[1-4]-clear-v2\.webp)|login-rabbit-coin-v1\.png",
+            and re.fullmatch(r"home-rabbit-(?:still-clear-v2\.png|[1-4]-clear-v2\.webp)|login-rabbit-coin-v1\.png|entry-rabbit-(?:text|manual|import)\.webp",
                              (request.view_args or {}).get("filename", ""))):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         response.headers.pop("Pragma", None)
@@ -309,6 +318,7 @@ def init_db() -> None:
     ensure_default_household(db)
     seed_default_user(db)
     install_scope_checks(db)
+    family.migrate(db)
     db.commit()
     db.close()
 
@@ -511,12 +521,6 @@ def seed_household_defaults(db: sqlite3.Connection, household_id: int, member_na
     return int(member_cur.lastrowid)
 
 
-def ensure_user_member_column(db: sqlite3.Connection) -> None:
-    columns = [row["name"] for row in db.execute("PRAGMA table_info(users)").fetchall()]
-    if "member_id" not in columns:
-        db.execute("ALTER TABLE users ADD COLUMN member_id INTEGER")
-
-
 def current_household_id() -> int:
     return int(session["household_id"])
 
@@ -525,16 +529,23 @@ def current_role() -> str:
     return session.get("role") or "viewer"
 
 
+def view_owner():
+    """The view filters a shared household, never the logged-in user's permissions."""
+    if current_role() != "personal" and session.get("ledger_view") == "personal":
+        return session["user_id"]
+    return None
+
+
 def is_super_admin() -> bool:
     return current_role() == "super_admin"
 
 
 def is_household_admin() -> bool:
-    return current_role() in {"super_admin", "household_admin"}
+    return current_role() == "household_admin"
 
 
 def can_write_data() -> bool:
-    return current_role() in {"super_admin", "household_admin", "editor"}
+    return current_role() in {"personal", "household_admin", "editor"}
 
 
 def forbidden(message: str = "forbidden"):
@@ -550,7 +561,12 @@ def valid_english_username(value: str) -> bool:
 
 
 def set_login_session(user: dict) -> None:
+    invitation = session.get("invite")
+    keep_view = session.get("user_id") == user["id"] and session.get("household_id") == user["household_id"]
+    selected = session.get("ledger_view", "family") if keep_view else "family"
     session.clear()
+    if invitation:
+        session["invite"] = invitation
     session["user_id"] = user["id"]
     session["username"] = user["username"]
     session["display_name"] = user["display_name"]
@@ -559,6 +575,7 @@ def set_login_session(user: dict) -> None:
     session["auth_version"] = user["auth_version"]
     session["csrf"] = secrets.token_urlsafe(32)
     session["role"] = user["role"]
+    session["ledger_view"] = "personal" if user["role"] == "personal" else selected
     session["last_active_at"] = datetime.now().isoformat(timespec="seconds")
 
 
@@ -577,14 +594,17 @@ def session_timeout_response() -> Response:
     # Anonymous requests can arrive while the browser is loading a login form.
     # Only discard an authenticated session that has expired or been revoked.
     if session.get("user_id"):
+        invite = session.get("invite")
         session.clear()
+        if invite:
+            session["invite"] = invite
     if request.path.startswith("/api/"):
         return jsonify({"error": "session expired"}), 401
     return redirect(url_for("adminlogin" if request.path.startswith("/admin") else "login"))
 
 
 def is_open_endpoint() -> bool:
-    return request.endpoint in {"login", "adminlogin", "api_login", "wechat_start", "wechat_callback", "captcha", "favicon", "static"}
+    return request.endpoint in {"family.invitation", "family.register_wechat", "family.recover", "login", "adminlogin", "api_login", "wechat_start", "wechat_callback", "captcha", "favicon", "static"}
 
 
 @app.context_processor
@@ -602,6 +622,7 @@ def check_csrf():
         return None
     token = request.headers.get("X-CSRF-Token") if request.path.startswith("/api/") else request.form.get("_csrf")
     if not token or not secrets.compare_digest(token.encode(), session.get("csrf", "").encode()):
+        g.log_error = "invalid_csrf"
         if request.endpoint in {"login", "adminlogin"}:
             return redirect(url_for(request.endpoint, expired=1), code=303)
         if request.endpoint == "wechat_start":
@@ -619,7 +640,7 @@ def require_login():
     if not session.get("user_id") or session_expired():
         return session_timeout_response()
     preview = request.endpoint == "import_transactions" and request.args.get("preview") == "1"
-    if request.method in {"POST", "PATCH", "DELETE"} and request.endpoint != "update_transaction" and not preview:
+    if request.method in {"POST", "PATCH", "DELETE"} and not preview:
         get_db().execute("BEGIN IMMEDIATE")
     user = one("""SELECT u.id,u.username,u.display_name,u.member_id,u.household_id,u.role,u.auth_version
                   FROM users u JOIN households h ON h.id=u.household_id
@@ -627,11 +648,29 @@ def require_login():
                   WHERE u.id=? AND u.enabled=1 AND u.change_password=0""", (session["user_id"],))
     if not user or user["auth_version"] != session.get("auth_version", 0):
         return session_timeout_response()
+    if user["role"] == "super_admin":
+        if request.endpoint not in {"admin", "admin_bootstrap", "adminlogout", "logout", "api_logout",
+                                     "households", "manage_admin_account", "delete_household", "mobile"}:
+            return forbidden()
+    else:
+        membership = family.current_family(user["id"])
+        if user["role"] == "personal":
+            if membership or family.history_id(user["id"]) != user["household_id"]:
+                return session_timeout_response()
+        elif not membership or any(user[k] != membership[k] for k in ("household_id", "role", "member_id")):
+            return session_timeout_response()
+        # A stale personal form must never post its contents into the family.
+        if session.get("household_id") != user["household_id"]:
+            return session_timeout_response()
     for key in ("username", "display_name", "member_id", "household_id", "role"):
         if session.get(key) != user[key]:
             session[key] = user[key]
     if not (request.endpoint == "admin_bootstrap" and request.args.get("background") == "1"):
         session["last_active_at"] = datetime.now().isoformat(timespec="seconds")
+    if request.endpoint in {"budgets", "accounts", "categories", "update_category_color", "recurring",
+                            "generate_recurring", "assets", "export_transactions", "import_transactions", "import_template"}:
+        if current_role() not in {"personal", "household_admin"}:
+            return forbidden()
     return check_csrf()
 
 
@@ -668,12 +707,14 @@ def owned_id(table, value, label, category_type=None):
     return key
 
 
-def transaction_values(data):
+def transaction_values(data, *, historical=False):
     kind = data.get("type", "expense")
     if kind not in ("expense", "income", "transfer"):
         raise InvalidInput("交易类型无效")
     source = owned_id("accounts", data.get("account_id"), "账户")
-    member = owned_id("members", data.get("member_id"), "成员")
+    member = session["member_id"]
+    if integer(data.get("member_id", member), "成员") != member:
+        raise InvalidInput("只能为当前登录账号记账")
     target = category = None
     if kind == "transfer":
         target = owned_id("accounts", data.get("to_account_id"), "转入账户")
@@ -681,7 +722,20 @@ def transaction_values(data):
             raise InvalidInput("转出和转入账户不能相同")
     elif data.get("category_id") not in ("", None):
         category = owned_id("categories", data["category_id"], "分类", kind)
-    return dict(household_id=current_household_id(), type=kind, amount=money(data.get("amount")),
+    if one("SELECT id FROM members WHERE id=? AND retired=1", (member,)):
+        raise InvalidInput("该成员已退出家庭")
+    if view_owner() is not None:
+        if "visible_account_ids" not in g:
+            g.visible_account_ids = {account["id"] for account in visible_accounts()}
+        allowed = g.visible_account_ids
+        if source not in allowed or (target and target not in allowed):
+            raise InvalidInput("请选择当前视图中的资金账户")
+    for key in (source, target):
+        if key and bool(one("SELECT historical FROM accounts WHERE id=?", (key,))["historical"]) != historical:
+            raise InvalidInput("历史模式仅适用于历史账户，日常记账请使用普通账户")
+    return dict(affects_balance=int(not historical), creator_id=session["user_id"],
+                portable_by=session["user_id"] if kind != "transfer" else None,
+                household_id=current_household_id(), type=kind, amount=money(data.get("amount")),
                 category_id=category, account_id=source, to_account_id=target, member_id=member,
                 note=text_value(data.get("note") or "", "备注", optional=True, limit=4000),
                 occurred_on=day_value(data.get("occurred_on", date.today().isoformat())))
@@ -695,16 +749,18 @@ def write_transaction(tx, recurring_id=None, recurring_month=None):
     db = get_db()
     cur = db.execute("""INSERT INTO transactions
         (household_id,type,amount,category_id,account_id,to_account_id,member_id,note,occurred_on,
-         created_at,recurring_id,recurring_month)
+         created_at,recurring_id,recurring_month,creator_id,portable_by,affects_balance,owner_id)
         VALUES (:household_id,:type,:amount,:category_id,:account_id,:to_account_id,:member_id,:note,
-                :occurred_on,:created_at,:recurring_id,:recurring_month)""",
+                :occurred_on,:created_at,:recurring_id,:recurring_month,:creator_id,:portable_by,:affects_balance,:creator_id)""",
         dict(tx, created_at=datetime.now().isoformat(timespec="seconds"),
              recurring_id=recurring_id, recurring_month=recurring_month))
-    apply_account_effect(db, tx["type"], tx["amount"], tx["account_id"], tx["to_account_id"])
+    if tx["affects_balance"]:
+        apply_account_effect(db, tx["type"], tx["amount"], tx["account_id"], tx["to_account_id"])
     return cur.lastrowid
 
 
 def transaction_select(where: str = "", params: tuple = (), limit: int = -1) -> list[dict]:
+    owner = view_owner()
     sql = f"""
         SELECT t.*, c.name AS category_name, c.color AS category_color,
                a.name AS account_name, ta.name AS to_account_name, m.name AS member_name
@@ -713,12 +769,16 @@ def transaction_select(where: str = "", params: tuple = (), limit: int = -1) -> 
         JOIN accounts a ON a.id = t.account_id AND a.household_id = t.household_id
         LEFT JOIN accounts ta ON ta.id = t.to_account_id AND ta.household_id = t.household_id
         JOIN members m ON m.id = t.member_id AND m.household_id = t.household_id
-        WHERE t.household_id = ?
+        WHERE t.household_id = ? AND (? IS NULL OR t.owner_id=?)
         {where}
         ORDER BY t.occurred_on DESC, t.id DESC
         LIMIT ?
     """
-    return rows(sql, (current_household_id(),) + params + (limit,))
+    result = rows(sql, (current_household_id(), owner, owner) + params + (limit,))
+    for item in result:
+        item.pop("origin", None)
+        item["portable"] = item.pop("portable_by") == session["user_id"]
+    return result
 
 
 def captcha_digest(code):
@@ -735,7 +795,7 @@ def authenticate(username, password):
         db.commit()
         return None, 429
     user = one("SELECT * FROM users WHERE username=? AND enabled=1", (username,))
-    if not user or not check_password_hash(user["password_hash"], password):
+    if not user or not user["password_hash"] or not check_password_hash(user["password_hash"], password):
         db.execute("INSERT INTO login_failures VALUES (?,?)", (source, now))
         db.commit()
         return None, 401
@@ -796,7 +856,7 @@ def wechat_login_user(user_id):
     return one("""SELECT u.* FROM users u JOIN households h ON h.id=u.household_id
                   JOIN members m ON m.id=u.member_id AND m.household_id=u.household_id
                   WHERE u.id=? AND u.enabled=1 AND u.change_password=0
-                  AND u.role IN ('household_admin','editor','viewer')""", (user_id,))
+                  AND u.role IN ('household_admin','editor','viewer','personal')""", (user_id,))
 
 
 def exchange_wechat_code(provider, code):
@@ -837,17 +897,20 @@ def bind_wechat_account(user):
     return ""
 
 
-def render_family_login(error="", method="account"):
+def render_family_login(error="", method="account", change=False, *, show_recovery=False):
+    if error and request.method == "POST" and not change and not g.get("log_error"):
+        g.log_error = "account_form_failed"
     provider = wechat_provider()
     binding = pending_wechat_binding() if method == "wechat" else None
-    return render_template("login.html", error=error, login_method=method, wechat_binding=bool(binding),
-                           wechat_mode=provider["kind"] if provider else "",
+    return render_template("login.html", error=error, change=change, login_method=method, wechat_binding=bool(binding),
+                           show_recovery=show_recovery, wechat_mode=provider["kind"] if provider else "",
                            wechat_requires_app=not provider and bool(wechat_provider("oa")))
 
 
 def login_form(admin_page):
     error = ""
     change = False
+    show_recovery = False
     bind_requested = not admin_page and request.method == "POST" and request.form.get("bind_wechat") == "1"
     method = "wechat" if not admin_page and (request.args.get("method") == "wechat" or bind_requested) else "account"
     if request.method == "GET" and request.args.get("expired") == "1":
@@ -860,30 +923,34 @@ def login_form(admin_page):
         code = request.form.get("captcha", "").strip().upper()
         expected = session.pop("captcha_digest", "")
         if time.time() > session.pop("captcha_expiry", 0) or not hmac.compare_digest(captcha_digest(code), expected):
+            g.log_error = "invalid_captcha"
             error = "验证码不正确或已过期，请重新输入。"
         else:
             password = request.form.get("password", "")
             user, status = authenticate(request.form.get("username", "").strip(), password)
             if status == 429:
+                g.log_error = "login_rate_limited"
                 error = "登录尝试过多，请五分钟后再试。"
             elif not user or (not admin_page and user["role"] == "super_admin"):
+                g.log_error = "invalid_credentials"
+                show_recovery = status == 401 and method == "account"
                 error = "用户名或密码不正确，或账号已停用。"
             elif admin_page and user["role"] != "super_admin":
                 return redirect(url_for("login"))
             else:
                 if bind_requested and user["change_password"]:
                     error = "请先使用账号登录并完成密码更新。"
-                elif user["change_password"]:
+                elif user["change_password"] or user["activation"]:
                     replacement = request.form.get("new_password", "")
-                    if request.remote_addr not in ("127.0.0.1", "::1"):
+                    if admin_page and request.remote_addr not in ("127.0.0.1", "::1"):
                         return forbidden("升级后请先从服务器本机登录并修改管理员密码")
                     if (not 12 <= len(replacement.strip()) <= 128 or len(replacement) > 128
                             or replacement == password or replacement != request.form.get("confirm_password")):
                         change = True
-                        error = "升级后请再次输入原密码，并设置不同的 12 至 128 位新密码。两次新密码须一致。"
+                        error = "升级后请再次输入原密码，并设置不同的 12 至 128 位新密码。两次新密码须一致。" if admin_page else "首次登录请再次输入临时密码，并设置不同的 12 至 128 位新密码。"
                     else:
                         db = get_db()
-                        updated = db.execute("""UPDATE users SET password_hash=?, change_password=0,
+                        updated = db.execute("""UPDATE users SET password_hash=?, change_password=0,activation=0,
                                                 auth_version=auth_version+1 WHERE id=? AND auth_version=?""",
                                              (generate_password_hash(replacement), user["id"], user["auth_version"]))
                         db.commit()
@@ -897,7 +964,7 @@ def login_form(admin_page):
                     return redirect(url_for("admin" if admin_page else "mobile"))
     if admin_page:
         return render_template("admin_login.html", error=error, change=change)
-    return render_family_login(error, method)
+    return render_family_login(error, method, change, show_recovery=show_recovery)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -909,6 +976,7 @@ def login():
 def wechat_start():
     provider = wechat_provider()
     if not provider:
+        g.log_error = "wechat_unavailable"
         reason = "browser" if wechat_provider("oa") else "unavailable"
         return redirect(url_for("login", method="wechat", wechat_error=reason), code=303)
     token = secrets.token_hex(32)
@@ -930,6 +998,7 @@ def wechat_start():
 
 @app.get("/login/wechat/callback")
 def wechat_callback():
+    g.log_error = "wechat_authorization_failed"
     state = request.args.get("state", "")
     expected = session.get("wechat_state", "")
     if not re.fullmatch(r"[0-9a-f]{64}", state) or not expected or not hmac.compare_digest(state, expected):
@@ -958,12 +1027,15 @@ def wechat_callback():
         if not user:
             return redirect(url_for("login", method="wechat", wechat_error="disabled"))
         set_login_session(user)
+        session["wechat_verified"] = int(time.time())
+        g.pop("log_error")
         return redirect(url_for("mobile"))
     bind_token = secrets.token_hex(32)
     db.execute("INSERT INTO wechat_login_requests(token,provider,app_id,expires_at,openid) VALUES(?,?,?,?,?)",
                (bind_token, provider["kind"], provider["app_id"], int(time.time()) + 600, openid))
     db.commit()
     session["wechat_bind_token"] = bind_token
+    g.pop("log_error")
     return redirect(url_for("login", method="wechat"))
 
 
@@ -1013,6 +1085,8 @@ def api_login():
         return jsonify(error="请五分钟后再试"), 429
     if not user:
         return jsonify(error="invalid credentials"), 401
+    if user["activation"]:
+        return forbidden("请先在登录页设置个人密码")
     if user["role"] == "super_admin" or user["change_password"]:
         return forbidden("登录失败")
     set_login_session(user)
@@ -1054,6 +1128,7 @@ def mobile():
         return redirect(url_for("admin"))
     family = one("SELECT name FROM households WHERE id=?", (current_household_id(),))
     return render_template("mobile.html", username=session.get("display_name"), home_day=date.today(),
+                           personal_view=view_owner() is not None or current_role() == "personal",
                            household_name=family["name"],
                            initial_module="stats" if request.path == "/dashboard" else "home")
 
@@ -1070,6 +1145,61 @@ def admin():
     return render_template("admin.html", username=session.get("display_name"))
 
 
+def visible_accounts():
+    hid, owner = current_household_id(), view_owner()
+    accounts = rows("SELECT * FROM accounts WHERE household_id=? ORDER BY id", (hid,))
+    if owner is None:
+        return accounts
+    # Opening funds belong only to the owner. Shared balances contribute just this user's cash flows.
+    movements = rows("""
+        WITH changes AS (
+          SELECT account_id,owner_id,CASE type WHEN 'income' THEN 1 ELSE -1 END *
+                 CAST(ROUND(amount*100) AS INTEGER) delta
+          FROM transactions WHERE household_id=? AND affects_balance=1
+          UNION ALL
+          SELECT to_account_id,owner_id,CAST(ROUND(amount*100) AS INTEGER)
+          FROM transactions WHERE household_id=? AND affects_balance=1 AND type='transfer'
+        )
+        SELECT account_id,SUM(delta) total,SUM(CASE WHEN owner_id=? THEN delta ELSE 0 END) mine,
+               MAX(CASE WHEN owner_id=? THEN 1 ELSE 0 END) used
+        FROM changes GROUP BY account_id""", (hid, hid, owner, owner))
+    by_account = {row["account_id"]: row for row in movements}
+    result = []
+    for account in accounts:
+        movement = by_account.get(account["id"], {"mine": 0, "total": 0, "used": 0})
+        if account["owner_id"] not in (owner, None) and not movement["used"]:
+            continue
+        opening = round(account["balance"] * 100) - movement["total"] if account["owner_id"] == owner else 0
+        account["balance"] = (opening + movement["mine"]) / 100
+        result.append(account)
+    return result
+
+
+def visible_assets():
+    owner = view_owner()
+    return rows("""SELECT * FROM assets WHERE household_id=? AND (? IS NULL OR owner_id=?)
+                   ORDER BY type,id""", (current_household_id(), owner, owner))
+
+
+def visible_budgets(month):
+    hid, owner = current_household_id(), view_owner()
+    if owner is not None:
+        return rows("""SELECT * FROM personal_budgets WHERE household_id=? AND month=? AND owner_id=?
+                       ORDER BY category_id IS NOT NULL, category_id""", (hid, month, owner))
+    # Explicit family limits take precedence over the sum of matching personal limits.
+    return rows("""WITH limits AS (
+                     SELECT id,household_id,month,category_id,amount FROM budgets WHERE household_id=? AND month=?
+                   ), combined AS (
+                     SELECT * FROM limits UNION ALL
+                     SELECT MIN(p.id),p.household_id,p.month,p.category_id,
+                            SUM(CAST(ROUND(p.amount*100) AS INTEGER))/100.0
+                     FROM personal_budgets p WHERE p.household_id=? AND p.month=?
+                       AND NOT EXISTS (SELECT 1 FROM limits l WHERE l.category_id IS p.category_id)
+                     GROUP BY p.category_id
+                   ) SELECT * FROM combined ORDER BY category_id IS NOT NULL,category_id""",
+                (hid, month, hid, month))
+
+
 @app.route("/api/bootstrap")
 def bootstrap():
     month = month_value(request.args.get("month"))
@@ -1078,7 +1208,8 @@ def bootstrap():
     return jsonify(
         {
             "household": household,
-            "accounts": rows("SELECT * FROM accounts WHERE household_id = ? ORDER BY id", (household_id,)),
+            "accounts": visible_accounts(),
+            "ledgerView": session.get("ledger_view", "family"),
             "categories": rows("SELECT * FROM categories WHERE household_id = ? ORDER BY type, id", (household_id,)),
             "members": rows("SELECT * FROM members WHERE household_id = ? ORDER BY id", (household_id,)),
             "currentUser": {
@@ -1110,7 +1241,7 @@ def bootstrap():
                 ORDER BY u.id DESC
                 """
             ) if is_super_admin() else [],
-            "budgets": rows("SELECT * FROM budgets WHERE household_id = ? AND month = ? ORDER BY category_id IS NOT NULL, category_id", (household_id, month)),
+            "budgets": visible_budgets(month),
             "recurring": rows(
                 """
                 SELECT r.*, c.name AS category_name, a.name AS account_name, m.name AS member_name
@@ -1118,12 +1249,12 @@ def bootstrap():
                 LEFT JOIN categories c ON c.id = r.category_id AND c.household_id=r.household_id
                 JOIN accounts a ON a.id = r.account_id AND a.household_id=r.household_id
                 JOIN members m ON m.id = r.member_id AND m.household_id=r.household_id
-                WHERE r.household_id = ?
+                WHERE r.household_id = ? AND (? IS NULL OR r.owner_id=?)
                 ORDER BY r.day_of_month, r.id
                 """,
-                (household_id,),
+                (household_id, view_owner(), view_owner()),
             ),
-            "assets": rows("SELECT * FROM assets WHERE household_id = ? ORDER BY type, id", (household_id,)),
+            "assets": visible_assets(),
         }
     )
 
@@ -1138,7 +1269,7 @@ def admin_bootstrap():
                h.name AS household_name, h.created_at
         FROM users u JOIN households h ON h.id=u.household_id
         LEFT JOIN members m ON m.id=u.member_id AND m.household_id=u.household_id
-        WHERE u.role<>'super_admin'
+        WHERE u.role NOT IN ('super_admin','personal')
         ORDER BY h.id DESC, u.id
         """)
     return jsonify(
@@ -1151,8 +1282,8 @@ def admin_bootstrap():
             },
             "householdAdmins": [user for user in users if user["role"] == "household_admin"],
             "users": users,
-            "households": rows("SELECT id,name,created_at FROM households ORDER BY id DESC"),
-            "members": rows("SELECT id,household_id,name,role FROM members ORDER BY id"),
+            "households": rows("SELECT id,name,created_at FROM households WHERE id NOT IN (SELECT household_id FROM personal_books UNION SELECT household_id FROM archived_books) ORDER BY id DESC"),
+            "members": rows("SELECT id,household_id,name,role FROM members WHERE household_id NOT IN (SELECT household_id FROM personal_books UNION SELECT household_id FROM archived_books) ORDER BY id"),
         }
     )
 
@@ -1189,42 +1320,47 @@ def statistics_range():
 def summary():
     period, month, start, end = statistics_range()
     household_id = current_household_id()
+    owner = view_owner()
     category_totals = rows(
         """
         SELECT t.type, COALESCE(c.name, CASE WHEN t.type='transfer' THEN '转账' ELSE '未分类' END) AS category, COALESCE(c.color, '#93c5fd') AS color, SUM(CAST(ROUND(t.amount*100) AS INTEGER))/100.0 AS total
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id AND c.household_id=t.household_id
         WHERE t.household_id = ? AND t.occurred_on >= ? AND t.occurred_on < ?
+          AND (? IS NULL OR t.owner_id=?)
         GROUP BY t.type, c.name, c.color
         ORDER BY total DESC
         """,
-        (household_id, start, end),
+        (household_id, start, end, owner, owner),
     )
     member_totals = rows(
         """
         SELECT m.name, SUM(CASE WHEN t.type = 'expense' THEN CAST(ROUND(t.amount*100) AS INTEGER) ELSE 0 END)/100.0 AS expense
         FROM members m
         LEFT JOIN transactions t ON t.member_id = m.id AND t.household_id = ? AND t.occurred_on >= ? AND t.occurred_on < ?
-        WHERE m.household_id = ?
+            AND (? IS NULL OR t.owner_id=?)
+        WHERE m.household_id = ? AND (? IS NULL OR m.id=?)
         GROUP BY m.id
         ORDER BY expense DESC
         """,
-        (household_id, start, end, household_id),
+        (household_id, start, end, owner, owner, household_id, owner, session["member_id"]),
     )
     income = sum(round(row["total"]*100) for row in category_totals if row["type"] == "income") / 100
     expense = sum(round(row["total"]*100) for row in category_totals if row["type"] == "expense") / 100
-    budget = one("SELECT amount FROM budgets WHERE household_id = ? AND month = ? AND category_id IS NULL",
-                 (household_id, month)) if period == "month" else None
-    asset_total = one("SELECT COALESCE(SUM(CAST(ROUND(amount*100) AS INTEGER)), 0)/100.0 AS total FROM assets WHERE household_id = ? AND type = 'asset'", (household_id,))["total"]
-    liability_total = one("SELECT COALESCE(SUM(CAST(ROUND(amount*100) AS INTEGER)), 0)/100.0 AS total FROM assets WHERE household_id = ? AND type = 'liability'", (household_id,))["total"]
-    account_total = one("SELECT COALESCE(SUM(CAST(ROUND(balance*100) AS INTEGER)), 0)/100.0 AS total FROM accounts WHERE household_id = ?", (household_id,))["total"]
+    budgets = visible_budgets(month) if period == "month" else []
+    budget = next((row for row in budgets if row["category_id"] is None), None)
+    assets = visible_assets()
+    asset_total = sum(round(a["amount"] * 100) for a in assets if a["type"] == "asset") / 100
+    liability_total = sum(round(a["amount"] * 100) for a in assets if a["type"] == "liability") / 100
+    account_total = sum(round(a["balance"] * 100) for a in visible_accounts()) / 100
     # Balances include every posted transaction. Reverse subsequent net cash
     # flows for an estimate, since assets and liabilities have no dated history.
     later_cents = one("""
         SELECT COALESCE(SUM(CASE type WHEN 'income' THEN 1 WHEN 'expense' THEN -1 ELSE 0 END
                             * CAST(ROUND(amount*100) AS INTEGER)), 0) AS net
-        FROM transactions WHERE household_id=? AND occurred_on>=?
-    """, (household_id, end))["net"]
+        FROM transactions WHERE household_id=? AND affects_balance=1 AND occurred_on>=?
+          AND (? IS NULL OR owner_id=?)
+    """, (household_id, end, owner, owner))["net"]
     worth = round(account_total + asset_total - liability_total, 2)
     return jsonify(
         {
@@ -1244,10 +1380,11 @@ def summary():
                 SELECT occurred_on, type, SUM(CAST(ROUND(amount*100) AS INTEGER))/100.0 AS total
                 FROM transactions
                 WHERE household_id = ? AND occurred_on >= ? AND occurred_on < ?
+                  AND (? IS NULL OR owner_id=?)
                 GROUP BY occurred_on, type
                 ORDER BY occurred_on
                 """,
-                (household_id, start, end),
+                (household_id, start, end, owner, owner),
             ),
             "netWorth": worth,
             "periodNetWorth": (round(worth * 100) - later_cents) / 100,
@@ -1308,14 +1445,22 @@ def update_transaction(transaction_id: int):
     if not existing:
         return jsonify({"error": "not found"}), 404
 
+    if existing["owner_id"] != session["user_id"] or existing["member_id"] != session["member_id"]:
+        return forbidden("只能操作本人流水")
+    if current_role() == "editor" and existing["creator_id"] != session["user_id"]:
+        return forbidden("只能修改自己录入的流水")
+    if not existing["affects_balance"]:
+        if request.method == "PATCH" or existing["batch_id"]:
+            return jsonify(error="历史流水请通过合并回执冲销"), 409
+        db.execute("DELETE FROM transactions WHERE id=? AND household_id=?", (transaction_id, household_id))
+        db.commit()
+        return jsonify(ok=True)
     data = payload() if request.method == "PATCH" else {}
     version = integer(data.get("version", request.args.get("version", existing["version"])), "版本")
     if version != existing["version"]:
         return jsonify(error="流水已更新，请刷新后重新编辑"), 409
     tx = transaction_values(dict(existing) | data) if request.method == "PATCH" else None
 
-    # The first balance write opens SQLite's transaction. If the revision changed
-    # between read and write, roll back the reversal as well as the change.
     reverse_account_effect(db, existing["type"], existing["amount"], existing["account_id"], existing["to_account_id"])
     if tx is None:
         result = db.execute("DELETE FROM transactions WHERE id=? AND household_id=? AND version=?",
@@ -1323,7 +1468,10 @@ def update_transaction(transaction_id: int):
     else:
         result = db.execute("""UPDATE transactions SET type=:type,amount=:amount,category_id=:category_id,
             account_id=:account_id,to_account_id=:to_account_id,member_id=:member_id,note=:note,
-            occurred_on=:occurred_on,version=version+1
+            occurred_on=:occurred_on,version=version+1,
+            portable_by=CASE WHEN :type='transfer' THEN NULL
+                             WHEN type='transfer' AND creator_id=:creator_id THEN :portable_by
+                             ELSE portable_by END
             WHERE id=:id AND household_id=:household_id AND version=:version""",
             dict(tx, id=transaction_id, version=version))
     if result.rowcount != 1:
@@ -1360,7 +1508,7 @@ def create_text_transaction():
         ("支付宝", "wallet"), ("微信", "wallet"), ("信用卡", "credit"),
         ("银行卡", "debit"), ("储蓄卡", "debit"), ("现金", "cash"),
     ]
-    existing = rows("SELECT * FROM accounts WHERE household_id=? ORDER BY id", (household_id,))
+    existing = [account for account in visible_accounts() if not account["historical"]]
     aliases = {"储蓄卡": "银行卡"}
     spec = dict(account_specs)
     names = set(spec) | {a["name"] for a in existing if a["name"]}
@@ -1374,6 +1522,8 @@ def create_text_transaction():
             raise InvalidInput("匹配到多个账户，请写出完整的账户名称")
         if matches:
             return matches[0]
+        if current_role() == "editor":
+            raise InvalidInput("请使用家庭已有账户")
         cur = db.execute("INSERT INTO accounts (household_id,name,type) VALUES (?,?,?)",
                          (household_id, name, spec[token]))
         return {"id": cur.lastrowid, "name": name}
@@ -1419,7 +1569,7 @@ def create_text_transaction():
         "SELECT * FROM categories WHERE household_id = ? AND name = ? AND type = ?",
         (household_id, category_name, tx_type),
     ).fetchone()
-    if tx_type != "transfer" and not category:
+    if tx_type != "transfer" and not category and current_role() != "editor":
         color = "#22c55e" if tx_type == "income" else "#38bdf8"
         cur = db.execute(
             "INSERT INTO categories (household_id, name, type, color) VALUES (?, ?, ?, ?)",
@@ -1427,12 +1577,9 @@ def create_text_transaction():
         )
         category = db.execute("SELECT * FROM categories WHERE id = ?", (cur.lastrowid,)).fetchone()
 
-    member_id = owned_id("members", data.get("member_id", session["member_id"]), "成员")
-    member = db.execute("SELECT * FROM members WHERE id = ? AND household_id = ?", (member_id, household_id)).fetchone() if member_id else None
-    if not member:
-        member = db.execute("SELECT * FROM members WHERE household_id = ? ORDER BY id LIMIT 1", (household_id,)).fetchone()
-    if not member:
-        return jsonify({"error": "missing member"}), 400
+    member_id = session["member_id"]
+    if integer(data.get("member_id", member_id), "成员") != member_id:
+        raise InvalidInput("只能为当前登录账号记账")
 
     note = original[:amount_match.start()] + original[amount_match.end():]
     for token in account_tokens:
@@ -1442,7 +1589,7 @@ def create_text_transaction():
     occurred_on = day_value(data.get("occurred_on", date.today().isoformat()))
     key = insert_transaction(dict(type=tx_type, amount=amount, category_id=category["id"] if category else None,
                                   account_id=account["id"], to_account_id=to_account["id"] if to_account else None,
-                                  member_id=member["id"], note=note, occurred_on=occurred_on))
+                                  member_id=member_id, note=note, occurred_on=occurred_on))
     db.commit()
     return jsonify({
         "id": key,
@@ -1468,7 +1615,11 @@ def budgets():
     if category_id is not None:
         category_id = owned_id("categories", category_id, "预算分类", "expense")
     db = get_db()
-    if category_id is None:
+    if view_owner() is not None:
+        db.execute("""INSERT INTO personal_budgets(household_id,owner_id,month,category_id,amount)
+                      VALUES(?,?,?,?,?) ON CONFLICT DO UPDATE SET amount=excluded.amount""",
+                   (household_id, view_owner(), month, category_id, amount))
+    elif category_id is None:
         existing = db.execute("SELECT id FROM budgets WHERE household_id = ? AND month = ? AND category_id IS NULL", (household_id, month)).fetchone()
         if existing:
             db.execute("UPDATE budgets SET amount = ? WHERE id = ?", (amount, existing["id"]))
@@ -1492,8 +1643,8 @@ def accounts():
     if data.get("type", "wallet") not in ('wallet', 'debit', 'credit', 'cash'):
         raise InvalidInput("类型无效")
     cur = get_db().execute(
-        "INSERT INTO accounts (household_id, name, type, balance, color) VALUES (?, ?, ?, ?, ?)",
-        (current_household_id(), text_value(data.get("name"), "名称"), data.get("type", "wallet"), money(data.get("balance") or 0, signed=True), color_value(data)),
+        "INSERT INTO accounts (household_id, name, type, balance, color, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (current_household_id(), text_value(data.get("name"), "名称"), data.get("type", "wallet"), money(data.get("balance") or 0, signed=True), color_value(data), session["user_id"]),
     )
     get_db().commit()
     return jsonify({"id": cur.lastrowid}), 201
@@ -1624,6 +1775,8 @@ def create_login_account(household_id, data):
         return jsonify({"error": "password too short"}), 400
     if one("SELECT id FROM users WHERE username = ?", (username,)):
         return jsonify({"error": "username exists"}), 409
+    if member["retired"] or one("SELECT id FROM users WHERE member_id=?", (member_id,)):
+        return jsonify(error="请选择未关联账号的在册成员"), 409
     db = get_db()
     try:
         cur = db.execute(
@@ -1632,6 +1785,7 @@ def create_login_account(household_id, data):
         )
     except sqlite3.IntegrityError:
         return jsonify({"error": "username exists"}), 409
+    db.execute("UPDATE users SET activation=1 WHERE id=?", (cur.lastrowid,))
     db.commit()
     return jsonify({"id": cur.lastrowid}), 201
 
@@ -1642,9 +1796,11 @@ def update_member_account(user_id):
     if not own_account and not is_household_admin():
         return forbidden()
     household_id = current_household_id()
-    user = one("SELECT * FROM users WHERE id=? AND household_id=?", (user_id, household_id))
-    if not user:
+    user = one("SELECT * FROM users WHERE id=?", (user_id,))
+    if not user or (not own_account and user["household_id"] != household_id):
         return jsonify(error="账号不存在"), 404
+    if not own_account and set(payload()) != {"role"}:
+        return forbidden("家庭管理员只能调整本家庭权限")
     return edit_login_account(user, payload(), own_account=own_account)
 
 
@@ -1668,9 +1824,9 @@ def edit_login_account(user, data, *, own_account=False, global_admin=False):
     if one("SELECT id FROM users WHERE username=? AND id<>?", (username, user_id)):
         return jsonify(error="username exists"), 409
     role = data.get("role", user["role"])
-    if role not in ("viewer", "editor", "household_admin"):
+    if role not in ("viewer", "editor", "household_admin") and not ((own_account or global_admin) and role == "personal"):
         raise InvalidInput("账号权限无效")
-    if not global_admin and user["role"] == "household_admin" and role != "household_admin" and not another_admin(household_id, user_id):
+    if user["role"] == "household_admin" and role != "household_admin" and not another_admin(household_id, user_id):
         return jsonify(error="家庭必须保留一位可用管理员"), 409
     enabled = data.get("enabled", bool(user["enabled"])) if global_admin else bool(user["enabled"])
     if not isinstance(enabled, bool):
@@ -1683,11 +1839,23 @@ def edit_login_account(user, data, *, own_account=False, global_admin=False):
         raise InvalidInput("新密码长度需为 12 至 128 位")
     if own_account and (password or username != user["username"] or unlink_wechat):
         current_password = data.get("current_password")
-        if not isinstance(current_password, str) or len(current_password) > 128 or not check_password_hash(user["password_hash"], current_password):
+        if not user["password_hash"]:
+            if not password or time.time() - session.get("wechat_verified", 0) > 600:
+                raise InvalidInput("请先通过微信重新登录，在十分钟内设置密码")
+        elif not isinstance(current_password, str) or len(current_password) > 128 or not check_password_hash(user["password_hash"], current_password):
             raise InvalidInput("当前密码不正确")
     version_change = bool(password or username != user["username"] or role != user["role"] or member_id != user["member_id"] or unlink_wechat or enabled != user["enabled"])
     password_hash = generate_password_hash(password) if password else user["password_hash"]
     db = get_db()
+    if password:
+        db.execute("DELETE FROM recovery_codes WHERE user_id=?", (user_id,))
+    if not enabled:
+        db.execute("UPDATE family_invites SET status='revoked' WHERE inviter=?", (user_id,))
+        db.execute("UPDATE join_requests SET status='cancelled' WHERE user_id=? AND status='pending'", (user_id,))
+        db.execute("UPDATE applications SET status='cancelled' WHERE user_id=? AND status='pending'", (user_id,))
+        family.expire()
+    if not own_account and role != user["role"]:
+        family.event(household_id, "调整权限 · " + role, user_id)
     if unlink_wechat:
         db.execute("DELETE FROM wechat_identities WHERE user_id=?", (user_id,))
     db.execute("""UPDATE users SET username=?, display_name=?, password_hash=?, member_id=?, role=?, enabled=?,
@@ -1698,6 +1866,7 @@ def edit_login_account(user, data, *, own_account=False, global_admin=False):
     if own_account:
         session.update(username=username, display_name=display_name, auth_version=user["auth_version"] + int(version_change))
     if global_admin and enabled != user["enabled"]:
+        g.setdefault("log_actions", []).append("启用账号" if enabled else "停用账号")
         app.logger.warning("admin status changed actor=%d target=%d enabled=%s", session["user_id"], user_id, enabled)
     return jsonify(ok=True)
 
@@ -1714,14 +1883,14 @@ def delete_member_account(user_id: int):
     return remove_login_account(user)
 
 
-def remove_login_account(user, *, global_admin=False):
+def remove_login_account(user):
     user_id, household_id = user["id"], user["household_id"]
     if user["role"] == "super_admin":
         return jsonify({"error": "cannot delete super admin"}), 409
-    if not global_admin and user["role"] == "household_admin" and not another_admin(household_id, user_id):
+    if user["role"] == "household_admin" and not another_admin(household_id, user_id):
         return jsonify(error="家庭必须保留一位可用管理员"), 409
     db = get_db()
-    db.execute("DELETE FROM users WHERE id = ? AND household_id = ?", (user_id, household_id))
+    family.detach(user, removed=True)
     db.commit()
     return jsonify({"ok": True})
 
@@ -1763,6 +1932,7 @@ def households():
     except sqlite3.IntegrityError:
         db.rollback()
         return jsonify({"error": "username exists"}), 409
+    db.execute("UPDATE users SET activation=1 WHERE id=?", (user_cur.lastrowid,))
     db.commit()
     return jsonify({"id": household_id, "user_id": user_cur.lastrowid}), 201
 
@@ -1775,38 +1945,11 @@ def delete_household(household_id: int):
 
 
 @app.patch("/api/households/<int:household_id>")
-def rename_admin_household(household_id):
-    if not is_super_admin():
-        return forbidden()
-    return rename_household(household_id, payload())
-
-
 @app.post("/api/households/<int:household_id>/members")
-def create_admin_member(household_id):
-    if not is_super_admin():
-        return forbidden()
-    if not one("SELECT id FROM households WHERE id=?", (household_id,)):
-        return jsonify(error="家庭不存在"), 404
-    return create_household_member(household_id, payload())
-
-
 @app.patch("/api/households/<int:household_id>/members/<int:member_id>")
-def edit_admin_member(household_id, member_id):
-    if not is_super_admin():
-        return forbidden()
-    member = one("SELECT * FROM members WHERE id=? AND household_id=?", (member_id, household_id))
-    if not member:
-        return jsonify(error="成员不存在"), 404
-    return edit_household_member(member, payload())
-
-
 @app.post("/api/admin/accounts")
-def create_admin_account():
-    if not is_super_admin():
-        return forbidden()
-    data = payload()
-    household_id = integer(data.get("household_id"), "家庭")
-    return create_login_account(household_id, data)
+def retired_platform_management(**_):
+    return forbidden("请由所在家庭管理员操作")
 
 
 @app.route("/api/admin/accounts/<int:user_id>", methods=["PATCH", "DELETE"])
@@ -1816,8 +1959,10 @@ def manage_admin_account(user_id):
     user = one("SELECT * FROM users WHERE id=? AND role<>'super_admin'", (user_id,))
     if not user:
         return jsonify(error="账号不存在"), 404
-    if request.method == "DELETE":
-        return remove_login_account(user, global_admin=True)
+    if request.method != "PATCH" or set(payload()) != {"enabled"}:
+        return forbidden("家庭授权与移除由本家庭管理员操作")
+    if user["role"] == "household_admin" and not payload()["enabled"] and not another_admin(user["household_id"], user_id):
+        return jsonify(error="家庭必须保留一位可用管理员"), 409
     return edit_login_account(user, payload(), global_admin=True)
 
 
@@ -1834,7 +1979,7 @@ def update_household():
 
 
 def household_name_exists(name, household_id=None):
-    return one("""SELECT id FROM households WHERE trim(name)=? COLLATE NOCASE
+    return one("""SELECT id FROM households WHERE id NOT IN (SELECT household_id FROM personal_books) AND trim(name)=? COLLATE NOCASE
                   AND (? IS NULL OR id<>?)""", (name, household_id, household_id))
 
 
@@ -1860,8 +2005,8 @@ def recurring():
     if day > 28 or not isinstance(data.get("active", True), bool):
         raise InvalidInput("请检查启用状态和每月日期（1 至 28 日）")
     cur = get_db().execute("""INSERT INTO recurring_transactions
-        (household_id,name,type,amount,category_id,account_id,to_account_id,member_id,day_of_month,active,note)
-        VALUES (:household_id,:name,:type,:amount,:category_id,:account_id,:to_account_id,:member_id,:day,:active,:note)""",
+        (household_id,name,type,amount,category_id,account_id,to_account_id,member_id,day_of_month,active,note,owner_id)
+        VALUES (:household_id,:name,:type,:amount,:category_id,:account_id,:to_account_id,:member_id,:day,:active,:note,:creator_id)""",
         dict(tx, name=text_value(data.get("name"), "名称"), day=day, active=data.get("active", True)))
     get_db().commit()
     return jsonify(id=cur.lastrowid), 201
@@ -1875,9 +2020,14 @@ def generate_recurring(item_id: int):
     item = one("SELECT * FROM recurring_transactions WHERE id = ? AND household_id = ?", (item_id, household_id))
     if not item:
         return jsonify({"error": "not found"}), 404
+    if item["owner_id"] != session["user_id"] or item["member_id"] != session["member_id"]:
+        return forbidden("只能生成本人的周期账单")
     if not item["active"]:
         return jsonify(error="周期账单已停用"), 409
-    month = month_value(payload().get("month"))
+    data = payload()
+    if integer(data.get("member_id", session["member_id"]), "成员") != session["member_id"]:
+        raise InvalidInput("只能为当前登录账号记账")
+    month = month_value(data.get("month"))
     day = item["day_of_month"]
     if not 1 <= day <= 28:
         raise InvalidInput("无效的周期日期")
@@ -1903,8 +2053,8 @@ def assets():
     if data.get("type", "asset") not in ('asset', 'liability'):
         raise InvalidInput("类型无效")
     cur = get_db().execute(
-        "INSERT INTO assets (household_id, name, type, amount, note) VALUES (?, ?, ?, ?, ?)",
-        (current_household_id(), text_value(data.get("name"), "名称"), data.get("type", "asset"), money(data.get("amount")), text_value(data.get("note", ""), "备注", optional=True, limit=4000)),
+        "INSERT INTO assets (household_id, name, type, amount, note, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
+        (current_household_id(), text_value(data.get("name"), "名称"), data.get("type", "asset"), money(data.get("amount")), text_value(data.get("note", ""), "备注", optional=True, limit=4000), session["user_id"]),
     )
     get_db().commit()
     return jsonify({"id": cur.lastrowid}), 201
@@ -1914,6 +2064,7 @@ def assets():
 def export_transactions(extension):
     if extension not in MIME:
         raise InvalidInput("不支持该导出格式")
+    g.log_actions = ["导出 " + extension]
     month = month_value(request.args["month"]) if request.args.get("month") else ""
     if month:
         records = transaction_select("AND t.occurred_on>=? AND t.occurred_on<?", month_range(month))
@@ -1924,7 +2075,7 @@ def export_transactions(extension):
     elif extension == "xlsx":
         data = export_excel(records)
     else:
-        name = one("SELECT name FROM households WHERE id=?", (current_household_id(),))["name"]
+        name = session["display_name"] if view_owner() else one("SELECT name FROM households WHERE id=?", (current_household_id(),))["name"]
         title = f"{name} · 流水明细    {month or '全部日期'}"
         data = (export_pdf if extension == "pdf" else export_word)(records, title)
     filename = f"family-ledger-{month or 'transactions'}.{extension}"
@@ -1966,6 +2117,7 @@ def import_transactions():
     if not can_write_data():
         return forbidden()
     preview = request.args.get("preview") == "1"
+    g.log_actions = ["预览导入" if preview else "导入流水"]
     excel = False
     if request.mimetype == "multipart/form-data":
         upload = request.files.get("file")
@@ -1992,7 +2144,10 @@ def import_transactions():
         source = excel_rows(content) if excel else csv_rows(content)
         for number, row in read_records(source, excel):
             try:
-                tx = transaction_values(import_record(row))
+                mode = row.get("mode", "").strip()
+                if mode not in ("", "历史", "普通"):
+                    raise InvalidInput("未知的记账模式")
+                tx = transaction_values(import_record(row), historical=mode == "历史")
                 if not preview:
                     write_transaction(tx)
             except InvalidInput as exc:
@@ -2010,7 +2165,13 @@ def import_transactions():
     return jsonify(created=count)
 
 
-if __name__ == "__main__":
+import family
+
+app.register_blueprint(family.bp)
+
+
+def run():
+    app.extensions["ledger_logs"].start()
     init_db()
     host = os.environ.get("FLASK_HOST", "127.0.0.1")
     port = int(os.environ.get("FLASK_PORT", "5050"))

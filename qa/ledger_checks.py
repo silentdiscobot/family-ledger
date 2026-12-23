@@ -4,6 +4,7 @@ Every test gets a fresh temporary SQLite file. Failures describe expectations,
 including product decisions to review. No requests go to a running service.
 """
 import csv
+import gzip
 import io
 import json
 import random
@@ -26,6 +27,7 @@ from openpyxl import load_workbook
 from PIL import Image, ImageChops, ImageSequence
 
 import app as ledger
+from ledger_logs import DailyLogs
 
 
 class LedgerChecks(unittest.TestCase):
@@ -58,6 +60,10 @@ class LedgerChecks(unittest.TestCase):
 
     def setUp(self):
         self.path = self.root / (self._testMethodName + ".db")
+        self.logs = DailyLogs(self.root / self._testMethodName)
+        log_patch = patch.dict(ledger.app.extensions, ledger_logs=self.logs)
+        log_patch.start()
+        self.addCleanup(log_patch.stop)
         shutil.copyfile(self.base, self.path)
         p = patch.object(ledger, "DB_PATH", self.path)
         p.start()
@@ -119,7 +125,8 @@ class LedgerChecks(unittest.TestCase):
         self.assertEqual(self.c.patch(f"/api/categories/{foreign}", json={"color": "#ec4899"}).status_code, 404)
         self.assertEqual(self.c.patch(endpoint, json={"color": "red"}).status_code, 400)
         self.assertEqual(self.c.patch(endpoint, json={}).status_code, 400)
-        self.assertEqual(self.client("editor2").patch(endpoint, json={"color": "#ec4899"}).status_code, 200)
+        self.assertEqual(self.client("editor2").patch(endpoint, json={"color": "#ec4899"}).status_code, 403)
+        self.assertEqual(self.c.patch(endpoint, json={"color": "#ec4899"}).status_code, 200)
         categories = self.c.get("/api/bootstrap").json["categories"]
         self.assertEqual(next(row for row in categories if row["id"] == category)["color"], "#ec4899")
         summary = self.summary()
@@ -156,6 +163,62 @@ class LedgerChecks(unittest.TestCase):
                 r = client.post(page, data=dict(username=user, password=self.password, captcha="TEST", _csrf=csrf))
                 self.assertEqual(r.location, target)
                 self.assertEqual(client.get(target).status_code, 200)
+
+    def test_recovery_form_requires_failed_password_login(self):
+        client = ledger.app.test_client()
+        label = "使用恢复码找回账号"
+        for page in ("/login", "/login?expired=1", "/login?method=wechat&wechat_error=failed", "/adminlogin"):
+            self.assertNotIn(label, client.get(page).text)
+        with client.session_transaction() as state:
+            fields = dict(_csrf=state["csrf"], username="editor2", password="bad-password", captcha="TEST")
+        with patch.object(ledger, "make_captcha_code", return_value="TEST"):
+            self.assertNotIn(label, client.post("/login", data=fields).text)
+            client.get("/captcha.svg")
+            self.assertIn(label, client.post("/login", data=fields).text)
+            self.assertNotIn(label, client.get("/login").text)
+            client.get("/captcha.svg")
+            with patch.object(ledger, "authenticate", return_value=(None,429)):
+                self.assertNotIn(label, client.post("/login", data=fields).text)
+        errors = self.log_rows(self.logs.errors)
+        self.assertEqual([r["error"] for r in errors], ["invalid_captcha","invalid_credentials","login_rate_limited"])
+        self.assertNotIn("bad-password", str(errors))
+
+    def log_rows(self, folder):
+        return [json.loads(line) for p in sorted(folder.glob("*.log"))
+                for line in p.read_text(encoding="utf-8").splitlines()]
+
+    def test_log_coverage_and_redaction(self):
+        response = self.c.get("/mobile")
+        self.c.get("/join/privateinvite?token=privatequery")
+        self.add(note="privatenote")
+        self.reject(self.c.post("/api/transactions",json={"note":"privateinvalid"}))
+        self.c.get("/privateunknown")
+        with patch.object(ledger, "transaction_select", side_effect=RuntimeError("privateexception")):
+            self.assertEqual(self.c.get("/api/transactions").status_code, 500)
+        access = self.log_rows(self.logs.access)
+        errors = self.log_rows(self.logs.errors)
+        self.assertEqual([r["status"] for r in access], [200,302,201,400,404,500])
+        self.assertEqual(errors, access[-3:])
+        self.assertEqual(response.headers["X-Request-ID"], access[0]["request_id"])
+        self.assertEqual(access[1]["route"], "/join/<code>")
+        self.assertEqual(access[2]["household_id"], 2)
+        self.assertEqual(errors[-1]["error"], "RuntimeError")
+        self.assertTrue(errors[-1]["trace"])
+        self.assertNotIn("private", str(access))
+
+    def test_daily_log_archives(self):
+        today = datetime.now().date()
+        self.logs.archive(today)
+        for folder in (self.logs.access,self.logs.errors):
+            for days in (1,3):
+                (folder / f"{today-timedelta(days=days)}.log").write_bytes(b"first\nsecond\n")
+        self.logs.archive(today)
+        self.logs.archive(today)
+        for folder in (self.logs.access,self.logs.errors):
+            self.assertEqual(list(folder.glob("*.log")), [folder / f"{today}.log"])
+            self.assertEqual(len(list(folder.glob("*.gz"))),2)
+            for path in folder.glob("*.gz"):
+                self.assertEqual(gzip.decompress(path.read_bytes()), b"first\nsecond\n")
 
     def test_admin_login_is_separate_from_family_api(self):
         client = ledger.app.test_client()
@@ -349,7 +412,7 @@ class LedgerChecks(unittest.TestCase):
 
     def test_editor_and_admin_roles(self):
         editor = self.client("editor2")
-        self.assertEqual(editor.post("/api/transactions", json=self.tx).status_code, 201)
+        self.assertEqual(editor.post("/api/transactions", json=dict(self.tx,member_id=editor.get("/api/me").json["family"]["member_id"])).status_code, 201)
         self.assertEqual(editor.post("/api/members", json={"name": "小小"}).status_code, 403)
         self.assertEqual(self.c.post("/api/members", json={"name": "小小"}).status_code, 201)
         self.assertEqual(self.c.get("/api/admin/bootstrap").status_code, 403)
@@ -390,12 +453,11 @@ class LedgerChecks(unittest.TestCase):
         endpoint = f"/api/member-accounts/{user['id']}"
         self.assertEqual(editor.patch(f"/api/member-accounts/{foreign_id}", json={"display_name": "越权"}).status_code, 403)
         self.assertEqual(self.c.patch(f"/api/member-accounts/{foreign_id}", json={"display_name": "越权"}).status_code, 404)
-        self.assertEqual(self.c.patch(endpoint, json={"member_id": foreign_member}).status_code, 404)
-        self.assertEqual(self.c.patch(endpoint, json={"password": "admin-reset-123", "display_name": "新名字", "role": "viewer"}).status_code, 200)
+        self.assertEqual(self.c.patch(endpoint, json={"member_id": foreign_member}).status_code, 403)
+        self.assertEqual(self.c.patch(endpoint, json={"password": "admin-reset-123", "role": "viewer"}).status_code, 403)
+        self.assertEqual(self.c.patch(endpoint, json={"role": "viewer"}).status_code, 200)
         self.assertEqual(editor.get("/api/bootstrap").status_code, 401)
-        self.assertEqual(ledger.app.test_client().post("/api/login", json={"username": "editor2", "password": "admin-reset-123"}).status_code, 200)
-        updated = self.c.get("/api/bootstrap").json["users"]
-        self.assertEqual(next(row for row in updated if row["id"] == user["id"])["display_name"], "新名字")
+        self.assertEqual(ledger.app.test_client().post("/api/login", json={"username": "editor2", "password": self.password}).json["role"], "viewer")
 
     def test_family_member_edit_permissions(self):
         viewer = self.client("viewer2")
@@ -432,7 +494,7 @@ class LedgerChecks(unittest.TestCase):
         sources = [("home-rabbit-still.png", "home-rabbit-still-clear-v2.png")]
         sources.extend((f"home-rabbit-{index}.gif", f"home-rabbit-{index}-clear-v2.webp") for index in range(1, 5))
         for source_name, rendered_name in sources:
-            with self.subTest(asset=rendered_name), Image.open(static / source_name) as original, Image.open(static / rendered_name) as rendered:
+            with self.subTest(asset=rendered_name), Image.open(ledger.BASE_DIR / "qa" / "image-references" / source_name) as original, Image.open(static / rendered_name) as rendered:
                 self.assertEqual(original.size, rendered.size)
                 self.assertEqual(original.n_frames, rendered.n_frames)
                 for index, frame in enumerate(ImageSequence.Iterator(rendered)):
@@ -440,9 +502,31 @@ class LedgerChecks(unittest.TestCase):
                     rgba = frame.convert("RGBA")
                     alpha = rgba.getchannel("A")
                     self.assertEqual(alpha.getextrema(), (0, 255))
+                    # The original artwork is centered, with empty side margins.
+                    # Checkerboard residue used to leave opaque pixels in those margins.
+                    self.assertIsNone(alpha.crop((0, 0, 100, rgba.height)).getbbox())
+                    self.assertIsNone(alpha.crop((rgba.width - 100, 0, rgba.width, rgba.height)).getbbox())
                     difference = ImageChops.difference(original.convert("RGB"), rgba.convert("RGB"))
                     self.assertIsNone(ImageChops.multiply(difference, alpha.convert("RGB")).getbbox(), f"frame {index}")
                     self.assertEqual(original.info.get("duration"), frame.info.get("duration"))
+
+    def test_entry_images_are_lossless_static_and_cached(self):
+        static = ledger.BASE_DIR / "static"
+        sources = [
+            ("home-rabbit-4-clear-v2.webp", "entry-rabbit-text.webp"),
+            ("home-rabbit-still-clear-v2.png", "entry-rabbit-import.webp"),
+            ("login-rabbit-coin-v1.png", "entry-rabbit-manual.webp"),
+        ]
+        html = self.c.get("/mobile").text
+        self.assertIn("entry-rabbit-text.webp", html)
+        for source, target in sources:
+            with Image.open(static / source) as original, Image.open(static / target) as optimized:
+                self.assertEqual(optimized.n_frames, 1)
+                self.assertEqual(original.size, optimized.size)
+                self.assertEqual(original.convert("RGBA").tobytes(), optimized.convert("RGBA").tobytes())
+            with closing(self.c.get("/static/" + target)) as asset:
+                self.assertIn("immutable", asset.headers["Cache-Control"])
+                self.assertLess(len(asset.data), 100_000)
 
     def test_no_deletion_of_active_member_identity(self):
         self.reject(self.c.delete(f"/api/members/{self.member}"))
@@ -451,12 +535,11 @@ class LedgerChecks(unittest.TestCase):
         self.add()
         self.assertEqual(self.c.delete(f"/api/members/{self.member}").status_code, 409)
 
-    def test_admin_ui_delete_account_preserves_ledger(self):
-        # This is the operation bound to the administrator account list in admin.js.
+    def test_platform_cannot_delete_household(self):
         self.add()
         status = self.client("admin").delete("/api/households/2").status_code
-        count = self.scalar("SELECT count(*) FROM transactions WHERE household_id=2")
-        self.assertEqual(count, 1, f"account-list delete returned {status}, remaining entries: {count}")
+        self.assertEqual(status, 409)
+        self.assertEqual(self.scalar("SELECT count(*) FROM transactions WHERE household_id=2"), 1)
 
     def test_mobile_ledger_and_desktop_removal(self):
         for path in ("/", "/mobile", "/home", "/dashboard", "/?desktop=1"):
@@ -554,23 +637,19 @@ class LedgerChecks(unittest.TestCase):
         self.assertEqual((row["category_name"], row["note"]), ("餐饮", "午餐"))
 
     def test_overlapping_edits_reconcile(self):
-        # Force two writers to reach the balance change together, without network timing.
         key = self.add()
-        clients = [self.client(), self.client("editor2")]
-        original = ledger.reverse_account_effect
-        both_read = Barrier(2, timeout=3)
-
-        def sync(*args):
-            both_read.wait()
-            return original(*args)
+        clients = [self.client(), self.client()]
+        start = Barrier(2, timeout=5)
 
         def change(i):
-            return clients[i].patch(f"/api/transactions/{key}", json=dict(self.tx, amount=(20, 30)[i])).status_code
+            start.wait()
+            return clients[i].patch(f"/api/transactions/{key}", json=dict(self.tx, version=1, amount=(20, 30)[i])).status_code
 
-        with patch.object(ledger, "reverse_account_effect", sync), ThreadPoolExecutor(2) as pool:
+        with ThreadPoolExecutor(2) as pool:
             statuses = list(pool.map(change, [0, 1]))
-        self.assertIn(200, statuses)
+        self.assertCountEqual(statuses, [200, 409])
         self.assertEqual(self.balances()[0], -self.summary()["expense"], str(statuses))
+        self.assertEqual(self.client("editor2").delete(f"/api/transactions/{key}").status_code, 403)
 
     def test_balance_precision(self):
         self.add(amount=0.1)
@@ -661,21 +740,14 @@ class LedgerChecks(unittest.TestCase):
         self.add()
         data = dict(name="青竹", username="OtherOwner", password=self.password, display_name="新主人")
         self.assertEqual(admin.post("/api/households", json=data).status_code, 409)
-        self.assertEqual(admin.patch("/api/households/2", json={"name": "海棠"}).status_code, 409)
+        self.assertEqual(admin.patch("/api/households/2", json={"name": "新青竹"}).status_code, 403)
         self.assertEqual(self.c.patch("/api/household", json={"name": "海棠"}).status_code, 409)
-        self.assertEqual(self.c.patch("/api/households/3", json={"name": "越权"}).status_code, 403)
-        self.assertEqual(admin.patch("/api/households/999", json={"name": "新家庭"}).status_code, 404)
-        self.assertEqual(admin.patch("/api/households/2", json={"name": "新青竹"}).status_code, 200)
+        self.assertEqual(self.c.patch("/api/household", json={"name": "新青竹"}).status_code, 200)
         self.assertEqual(self.c.get("/api/bootstrap").json["household"]["name"], "新青竹")
-        member_url = "/api/households/2/members"
-        self.assertEqual(self.c.post(member_url, json={"name": "新成员"}).status_code, 403)
-        member = admin.post(member_url, json={"name": "新成员", "role": "管理员"})
-        self.assertEqual(member.status_code, 201)
-        member_id = member.json["id"]
-        self.assertEqual(admin.patch(f"/api/households/3/members/{member_id}", json={"name": "错误"}).status_code, 404)
-        self.assertEqual(admin.patch(f"{member_url}/{member_id}", json={"name": "新管理员"}).status_code, 200)
-        account = admin.post("/api/admin/accounts", json={
-            "household_id": 2, "member_id": member_id, "role": "household_admin",
+        self.assertEqual(admin.post("/api/households/2/members", json={"name": "新成员"}).status_code, 403)
+        member_id = self.c.post("/api/members", json={"name": "新管理员"}).json["id"]
+        account = self.c.post("/api/member-accounts", json={
+            "member_id": member_id, "role": "household_admin",
             "username": "OtherOwner", "display_name": "新主人", "password": self.password,
         })
         self.assertEqual(account.status_code, 201)
@@ -688,8 +760,8 @@ class LedgerChecks(unittest.TestCase):
         with self.db:
             self.db.execute("INSERT INTO wechat_identities VALUES (?,?,?)", ("test-app", "test-user", user_id))
         self.assertEqual(self.c.delete(f"/api/member-accounts/{user_id}").status_code, 200)
-        self.assertEqual(self.scalar(f"SELECT count(*) FROM users WHERE id={user_id}"), 0)
-        self.assertEqual(self.scalar(f"SELECT count(*) FROM wechat_identities WHERE user_id={user_id}"), 0)
+        self.assertEqual(self.scalar(f"SELECT count(*) FROM users WHERE id={user_id}"), 1)
+        self.assertEqual(self.scalar(f"SELECT count(*) FROM wechat_identities WHERE user_id={user_id}"), 1)
         self.assertEqual(other.get("/api/bootstrap").status_code, 401)
         refreshed = admin.get("/api/admin/bootstrap").json
         self.assertNotIn(user_id, [u["id"] for u in refreshed["users"]])
@@ -946,7 +1018,9 @@ class LedgerChecks(unittest.TestCase):
     def test_api_session_token(self):
         c = ledger.app.test_client()
         login = c.post("/api/login", json=dict(username="editor2", password=self.password))
-        r = c.post("/api/transactions", json=self.tx, headers={"X-CSRF-Token": login.json["csrf"]})
+        data = self.tx.copy()
+        del data["member_id"]
+        r = c.post("/api/transactions", json=data, headers={"X-CSRF-Token": login.json["csrf"]})
         self.assertEqual(r.status_code, 201)
 
     def test_admin_password_upgrade(self):
@@ -978,6 +1052,9 @@ class LedgerChecks(unittest.TestCase):
         key = self.scalar("SELECT id FROM users WHERE username='household_admin2'")
         url = f"/api/admin/accounts/{key}"
         old = self.client()
+        self.assertEqual(admin.patch(url, json={"enabled": False}).status_code, 409)
+        successor = self.scalar("SELECT id FROM users WHERE username='editor2'")
+        self.assertEqual(self.c.patch(f"/api/member-accounts/{successor}", json={"role":"household_admin"}).status_code, 200)
         self.assertEqual(admin.patch(url, json={"enabled": False}).status_code, 200)
         self.assertEqual(self.c.get("/api/bootstrap").status_code, 401)
         self.assertEqual(admin.patch(url, json={"enabled": True}).status_code, 200)
@@ -994,21 +1071,338 @@ class LedgerChecks(unittest.TestCase):
         url = f"/api/admin/accounts/{user['id']}"
         foreign_member = self.scalar("SELECT min(id) FROM members WHERE household_id=3")
         self.assertEqual(self.c.patch(url, json={"enabled": False}).status_code, 403)
-        self.assertEqual(admin.patch(url, json={"member_id": foreign_member}).status_code, 404)
-        self.assertEqual(admin.patch(url, json={"username": "NewOwner", "display_name": "新名字",
-                                              "password": "new-password-123"}).status_code, 200)
-        self.assertEqual(self.c.get("/api/bootstrap").status_code, 401)
-        self.assertEqual(ledger.app.test_client().post("/api/login", json={
-            "username": "NewOwner", "password": "new-password-123"}).status_code, 200)
-        self.assertEqual(admin.delete(url).status_code, 200)
-        self.assertEqual(self.scalar("SELECT count(*) FROM transactions WHERE household_id=2"), 1)
-        self.assertEqual(admin.post("/api/admin/accounts", json={
-            "household_id": 2, "member_id": self.member, "role": "household_admin",
-            "username": "Replacement", "display_name": "新管理员", "password": self.password,
-        }).status_code, 201)
-        self.assertEqual(len(self.client("Replacement").get("/api/transactions").json), 1)
+        self.assertEqual(admin.patch(url, json={"member_id": foreign_member}).status_code, 403)
+        self.assertEqual(admin.patch(url, json={"role":"editor"}).status_code, 403)
+        self.assertEqual(admin.patch(url, json={"password":"replacement-password"}).status_code, 403)
+        self.assertEqual(admin.delete(url).status_code, 403)
+        self.assertEqual(admin.get("/api/export/transactions.csv").status_code, 403)
+        self.assertEqual(admin.post("/api/admin/accounts", json={"household_id":2}).status_code, 403)
         super_id = self.scalar("SELECT id FROM users WHERE role='super_admin'")
         self.assertEqual(admin.delete(f"/api/admin/accounts/{super_id}").status_code, 404)
+
+    def submit_batch(self, client, **options):
+        preview = client.post("/api/merges/preview", json=options)
+        self.assertEqual(preview.status_code, 200, preview.json)
+        options["revision"] = preview.json["revision"]
+        result = client.post("/api/merges", json=options)
+        self.assertEqual(result.status_code, 200, result.json)
+        return "/api/merges/%s/decision" % result.json["id"]
+
+    def test_global_personal_and_family_views(self):
+        editor = self.client("editor2")
+        member = editor.get("/api/bootstrap").json["currentUser"]["member_id"]
+        self.add(amount=21)
+        tx = dict(self.tx, member_id=member,amount=15)
+        key = editor.post("/api/transactions",json=tx).json["id"]
+        self.c.post("/api/assets",json=dict(name="电脑",amount=50))
+        self.c.post("/api/budgets",json=dict(month="2024-02",amount=200))
+        self.assertEqual(self.summary()["expense"],36)
+        self.assertEqual(editor.post("/api/me/active-ledger", json={"kind":"personal"}).status_code,200)
+        summary = editor.get("/api/summary?month=2024-02").json
+        self.assertEqual(summary["expense"],15)
+        self.assertEqual(summary["periodNetWorth"],-15)
+        self.assertEqual(summary["assetTotal"],0)
+        self.assertEqual([r["id"] for r in summary["recent"]],[key])
+        self.assertEqual(summary["trend"][0]["total"],15)
+        self.assertEqual(len(summary["memberTotals"]),1)
+        self.assertEqual(sum(self.balances(editor)),-15)
+        self.assertEqual(editor.get("/api/bootstrap?month=2024-02").json["budgets"],[])
+        self.assertEqual(editor.get(f"/api/transactions?member_id={self.member}").json,[])
+        self.assertEqual(editor.post("/api/text-transactions",json={"text":"早餐10元","occurred_on":"2024-02-29"}).status_code,201)
+        self.assertEqual(self.summary()["expense"],46)
+        self.assertEqual(self.c.post("/api/me/active-ledger",json={"kind":"personal"}).status_code,200)
+        self.assertEqual(self.summary()["expense"],21)
+        self.assertEqual(self.summary()["netWorth"],29)
+        self.assertEqual(len(self.c.get("/api/export/transactions.csv").data.decode("utf-8-sig").splitlines()),2)
+        self.assertEqual(editor.post("/api/me/active-ledger",json={"kind":"family"}).status_code,200)
+        self.assertEqual(len(editor.get("/api/transactions").json),3)
+        self.assertEqual(sum(self.balances(editor)),-46)
+        self.assertEqual(self.scalar("SELECT count(*) FROM personal_books"),0)
+
+    def test_personal_balances_transfers_and_budgets(self):
+        editor = self.client("editor2")
+        member = editor.get("/api/bootstrap").json["currentUser"]["member_id"]
+        editor.post("/api/transactions",json=dict(self.tx,member_id=member,amount=5))
+        self.c.post("/api/me/active-ledger",json={"kind":"personal"})
+        self.add(**self.transfer)
+        self.c.post("/api/accounts",json=dict(name="储蓄",balance=500))
+        self.c.post("/api/budgets",json=dict(month="2024-02",amount=40))
+        self.assertEqual(self.balances(), [-10,10,0,0,500])
+        self.assertEqual(self.summary()["netWorth"],500)
+        self.assertEqual(self.summary()["budget"],40)
+        self.assertEqual(self.balances(editor), [-15,10,0,0,500])
+        editor.post("/api/me/active-ledger",json={"kind":"personal"})
+        self.assertEqual(self.balances(editor), [-5,0,0,0])
+        self.assertEqual(editor.get("/api/summary?month=2024-02").json["budget"], 0)
+        self.c.post("/api/me/active-ledger",json={"kind":"family"})
+        self.assertEqual(self.summary()["netWorth"],495)
+        self.assertEqual(self.summary()["budget"],40)
+        self.c.post("/api/budgets",json=dict(month="2024-02",amount=200))
+        self.assertEqual(self.summary()["budget"],200)
+
+    def test_new_income_expenses_are_portable(self):
+        self.assertNotIn('name="portable"', self.c.get("/mobile").text)
+        self.add()
+        self.add(type="income", category_id=None, portable=False)
+        self.assertEqual(self.c.post("/api/text-transactions", json={"text":"早餐15元"}).status_code, 201)
+        csv_text = "日期,类型,金额,账户,成员\n2024-02-01,支出,20,家庭银行卡,明明"
+        self.assertEqual(self.c.post("/api/import/transactions", json={"csv":csv_text}).json["created"], 1)
+        key = self.c.post("/api/recurring",json=self.rec).json["id"]
+        self.assertEqual(self.c.post(f"/api/recurring/{key}/generate",json={"month":"2024-02"}).status_code, 201)
+        transfer = self.c.post("/api/transactions",json=self.transfer).json["id"]
+        def portable_count():
+            return len(self.c.post("/api/family/leave/preview",json={}).json["items"])
+        self.assertEqual(portable_count(), 5)
+        self.c.patch(f"/api/transactions/{transfer}",json={"type":"income"})
+        self.assertEqual(portable_count(), 6)
+        self.c.patch(f"/api/transactions/{transfer}",json=self.transfer)
+        self.assertEqual(portable_count(), 5)
+
+    def test_no_proxy_entries(self):
+        editor = self.client("editor2")
+        member = editor.get("/api/bootstrap").json["currentUser"]["member_id"]
+        for path,data in [("transactions",self.tx),("text-transactions",dict(text="早餐15元",member_id=self.member))]:
+            self.reject(editor.post("/api/"+path,json=data))
+        self.reject(self.c.post("/api/transactions",json=dict(self.tx,member_id=member)))
+        self.reject(self.c.post("/api/recurring",json=dict(self.rec,member_id=member)))
+        csv_data = "日期,类型,金额,账户,成员\n2024-02-15,支出,15,家庭银行卡,editor"
+        self.reject(self.c.post("/api/import/transactions", json={"csv":csv_data}))
+        self.reject(self.c.post("/api/import/transactions?preview=1", json={"csv":csv_data}))
+        self.assertEqual(len(self.c.get("/api/transactions").json),0)
+        key = self.add()
+        self.reject(self.c.patch(f"/api/transactions/{key}",json={"member_id":member}))
+        key = editor.post("/api/transactions",json=dict(self.tx,member_id=member)).json["id"]
+        self.assertEqual(self.c.patch(f"/api/transactions/{key}",json={"amount":52}).status_code,403)
+        self.assertEqual(self.c.delete(f"/api/transactions/{key}").status_code,403)
+        self.assertEqual(sum(self.balances()),-20)
+
+    def sync_csrf(self, client):
+        with client.session_transaction() as s:
+            client.environ_base["HTTP_X_CSRF_TOKEN"] = s["csrf"]
+
+    def test_migration_repeatable(self):
+        self.add()
+        ledger.init_db()
+        ledger.init_db()
+        self.assertEqual(self.scalar("SELECT count(*) FROM personal_books"), 0)
+        self.assertEqual(self.scalar("SELECT count(*) FROM household_memberships"), 6)
+        self.assertEqual(self.scalar("SELECT count(*) FROM transactions WHERE household_id=2"), 1)
+        self.assertEqual(self.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertEqual(len(self.client("admin").get("/api/admin/bootstrap").json["households"]), 3)
+
+    def test_leave_before_join_approval_and_merge(self):
+        editor = self.client("editor2")
+        inviter = self.client("viewer3")
+        target = self.client("household_admin3")
+        invite = inviter.post("/api/family/invites", json={"username":"editor2"}).json
+        data = {"code":invite["code"]}
+        self.assertEqual(self.c.post("/api/join-requests",json=data).status_code, 400)
+        self.assertEqual(editor.get("/api/me").json["received"], [])
+        editor.post("/api/me/active-ledger", json={"kind":"personal"})
+        for payload in (data, {"invite_id":invite["id"]}):
+            for endpoint in ("/api/invites/preview", "/api/join-requests"):
+                self.assertIn("请先退出", editor.post(endpoint, json=payload).json["error"])
+        self.assertEqual(self.scalar("SELECT count(*) FROM join_requests"), 0)
+        old = self.client("editor2")
+        book = editor.get("/api/bootstrap").json
+        self.assertEqual(book["household"]["id"], 2)
+        tx = dict(self.tx,member_id=book["currentUser"]["member_id"], account_id=book["accounts"][0]["id"],category_id=None)
+        editor.post("/api/transactions",json=dict(tx,portable=True))
+        exit_data = editor.post("/api/family/leave/preview",json={}).json
+        self.assertEqual(editor.post("/api/family/leave", json=dict(exit_data,carry=True)).status_code,200)
+        self.sync_csrf(editor)
+        self.assertEqual(old.get("/api/bootstrap").status_code,401)
+        me = editor.get("/api/me").json
+        self.assertIsNone(me["family"])
+        self.assertEqual(me["received"][0]["id"], invite["id"])
+        self.assertEqual(editor.post("/api/invites/preview",json=data).json["name"], "海棠")
+        req = editor.post("/api/join-requests",json=data).json["id"]
+        self.assertEqual(editor.post("/api/join-requests",json=data).status_code, 400)
+        path = f"/api/join-requests/{req}"
+        grant = dict(approve=True,role="viewer")
+        for client in [editor, inviter, self.c]:
+            self.assertEqual(client.post(path+"/decision",json=grant).status_code, 403)
+        self.assertEqual(target.post(path+"/decision",json=grant).json["status"],"joined")
+        self.assertEqual(editor.get("/api/bootstrap").status_code,401)
+        editor = self.client("editor2")
+        self.assertEqual(editor.get("/api/bootstrap").json["household"]["id"],3)
+        self.assertEqual(editor.get("/api/bootstrap").json["currentUser"]["role"],"viewer")
+        self.assertEqual(editor.post("/api/transactions",json=tx).status_code,403)
+        key = editor.get("/api/merges/items").json["items"][0]["id"]
+        batch = self.submit_batch(editor, ids=[key])
+        self.assertEqual(target.get("/api/transactions").json,[])
+        self.assertEqual(self.c.post(batch,json=grant).status_code,403)
+        self.assertEqual(editor.post(batch,json=grant).status_code,403)
+        for _ in range(2):
+            self.assertEqual(target.post(batch,json=grant).json["status"],"approved")
+        records = target.get("/api/transactions").json
+        self.assertEqual(len(records),1)
+        self.assertEqual(records[0]["note"],"")
+        self.assertEqual(self.balances(target),[0]*5)
+        self.assertEqual(target.get("/api/summary?month=2023-01").json["periodNetWorth"],0)
+        self.assertEqual(editor.get("/api/merges/items").json["skipped"],1)
+        preview = editor.post("/api/family/leave/preview",json={}).json
+        self.assertEqual(preview["skipped"],1)
+        self.assertEqual(editor.post("/api/family/leave",json=dict(preview,carry=True)).status_code,200)
+        self.assertEqual(len(editor.get("/api/transactions").json),1)
+        self.assertEqual(len(target.get("/api/transactions").json),1)
+
+    def test_legacy_cross_family_requests_expire(self):
+        target = self.client("household_admin3")
+        for name, status in [("editor2", "switch"), ("viewer2", "pending")]:
+            member = self.client(name)
+            uid = member.get("/api/me").json["uid"]
+            invite = target.post("/api/family/invites", json={}).json
+            with self.db:
+                key = self.db.execute("""INSERT INTO join_requests(invite,user_id,household_id,status,expires)
+                                         VALUES(?,?,3,?,unixepoch()+600)""", (invite["id"],uid,status)).lastrowid
+            path = f"/api/join-requests/{key}"
+            self.assertEqual(member.post(path+"/switch", json={}).status_code, 404)
+            if status == "pending":
+                self.reject(target.post(path+"/decision", json=dict(approve=True,role="viewer")))
+            ledger.init_db()
+            self.assertEqual(target.post(path+"/decision", json=dict(approve=True,role="viewer")).json["status"], "expired")
+            self.assertEqual(member.get("/api/me").json["family"]["household_id"], 2)
+
+    def test_creating_family_closes_pending_join(self):
+        client = self.client("viewer2")
+        preview = client.post("/api/family/leave/preview",json={}).json
+        client.post("/api/family/leave",json=dict(preview,carry=False))
+        self.sync_csrf(client)
+        invite = self.c.post("/api/family/invites",json={}).json
+        key = client.post("/api/join-requests",json={"code":invite["code"]}).json["id"]
+        self.assertEqual(client.post("/api/me/families",json={"name":"新家庭"}).status_code, 200)
+        result = self.c.post(f"/api/join-requests/{key}/decision",json=dict(approve=True,role="editor"))
+        self.assertEqual(result.json["status"], "expired")
+        self.assertEqual(client.get("/api/me").json["family"]["name"], "新家庭")
+
+    def test_approved_balances_and_stale_source(self):
+        viewer = self.client("viewer2")
+        uid = viewer.get("/api/me").json["uid"]
+        self.c.delete(f"/api/member-accounts/{uid}")
+        viewer = self.client("viewer2")
+        book = viewer.get("/api/bootstrap").json
+        tx = dict(self.tx,member_id=book["currentUser"]["member_id"], account_id=book["accounts"][0]["id"],category_id=None)
+        key = viewer.post("/api/transactions",json=tx).json["id"]
+        invite = self.c.post("/api/family/invites",json={}).json
+        req = viewer.post("/api/join-requests",json={"code":invite["code"]}).json["id"]
+        self.c.post(f"/api/join-requests/{req}/decision",json={"approve":True,"role":"viewer"})
+        viewer = self.client("viewer2")
+        batch = self.submit_batch(viewer, ids=[key], balances=True)
+        self.assertEqual(viewer.patch(f"/api/transactions/{key}",json={"amount":30}).status_code,403)
+        with self.db:
+            self.db.execute("UPDATE transactions SET amount=30 WHERE id=?",(key,))
+            self.db.execute("UPDATE accounts SET balance=-30 WHERE id=?",(tx["account_id"],))
+        self.assertEqual(self.c.post(batch,json={"approve":True}).status_code,409)
+        self.assertEqual(self.c.post(batch,json={"approve":False}).json["status"],"rejected")
+        self.assertEqual(self.balances(),[0]*4)
+        batch = self.submit_batch(viewer,ids=[key],balances=True,notes=True)
+        self.assertEqual(self.c.post(batch,json={"approve":True}).status_code,200)
+        self.assertEqual(sum(self.balances()),-30)
+        self.assertEqual(self.c.post(batch.replace("decision","reverse"),json={}).status_code,200)
+        self.assertEqual(sum(self.balances()),0)
+
+    def test_removal_private_copy_only(self):
+        client = self.client("editor2")
+        user = client.get("/api/bootstrap").json["currentUser"]
+        self.reject(client.post("/api/transactions",json=dict(self.tx,portable=True)))
+        self.add(portable=True)
+        client.post("/api/transactions",json=dict(self.tx,portable=True,member_id=user["member_id"]))
+        self.assertEqual(self.c.delete("/api/member-accounts/%s" % user["id"]).status_code,200)
+        self.assertEqual(client.get("/api/bootstrap").status_code,401)
+        client = self.client("editor2")
+        package = client.get("/api/me").json["packages"][0]
+        path = "/api/me/exit-packages/%s/claim" % package["id"]
+        self.assertEqual(self.c.post(path,json={}).status_code,403)
+        self.assertEqual(client.post(path,json={}).json["count"],1)
+        self.assertEqual(client.post(path,json={}).json["count"],0)
+        self.assertEqual(client.get("/api/transactions").json[0]["note"],"")
+        self.assertEqual(len(self.c.get("/api/transactions").json),2)
+
+    def test_new_wechat_login_joins_existing_family(self):
+        invite = self.c.post("/api/family/invites", json={}).json
+        client = ledger.app.test_client()
+        client.get("/join/" + invite["code"])
+        config = dict(WECHAT_APP_ID="wx-test-web", WECHAT_APP_SECRET="test-secret",
+                      WECHAT_CALLBACK_URL="https://ledger.example.test/login/wechat/callback")
+        token = json.dumps({"access_token": "mock-token", "openid": "new-openid"}).encode()
+        with patch.dict(ledger.app.config, config), patch.object(ledger, "urlopen", return_value=io.BytesIO(token)):
+            page = client.get("/login?method=wechat")
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', page.text)[1]
+            start = client.post("/login/wechat", data={"_csrf":csrf})
+            state = parse_qs(urlsplit(start.location).query)["state"][0]
+            client.get("/login/wechat/callback", query_string={"code":"mock", "state":state})
+            result = client.post("/login/wechat/create", data={"_csrf":csrf, "name":"小雨"})
+            self.assertEqual(result.location,"/mobile")
+        self.sync_csrf(client)
+        me = client.get("/api/me").json
+        self.assertTrue(me["personal"])
+        self.assertEqual(me["invite"], invite["code"])
+        uid = me["uid"]
+        password = "sample-unique-password"
+        result = client.patch(f"/api/member-accounts/{uid}", json=dict(username="Rain",password=password))
+        self.assertEqual(result.status_code,200,result.json)
+        join = client.post("/api/join-requests",json={"code":invite["code"]}).json["id"]
+        path = f"/api/join-requests/{join}/decision"
+        self.assertEqual(self.c.post(path,json={"approve":True,"role":"editor"}).json["status"],"joined")
+        self.assertEqual(client.post("/api/login",json={"username":"Rain","password":password}).json["id"],uid)
+        self.assertTrue(client.get("/api/bootstrap").json["currentUser"]["wechat_bound"])
+        self.sync_csrf(client)
+        preview = client.post("/api/family/leave/preview",json={}).json
+        self.assertEqual(client.post("/api/family/leave",json=dict(preview,carry=False)).status_code,200)
+        self.assertTrue(client.get("/api/me").json["personal"])
+
+    def test_claim_requires_household_approval_and_exit_preview(self):
+        viewer = self.client("viewer2")
+        key = self.add()
+        with self.db:
+            self.db.execute("UPDATE transactions SET creator_id=NULL,portable_by=NULL WHERE id=?", (key,))
+        batch = self.submit_batch(viewer,kind="claim",ids=[key])
+        preview = viewer.post("/api/family/leave/preview",json={}).json
+        self.assertEqual(preview["items"],[])
+        self.assertEqual(self.client("household_admin3").post(batch,json={"approve":True}).status_code,403)
+        self.assertEqual(self.c.post(batch,json={"approve":True}).status_code,200)
+        self.assertEqual(viewer.post("/api/family/leave",json=dict(preview,carry=True)).status_code,400)
+        fresh = viewer.post("/api/family/leave/preview",json={}).json
+        self.assertEqual(len(fresh["items"]),1)
+        self.assertEqual(viewer.post("/api/family/leave",json=dict(fresh,carry=True)).status_code,200)
+        self.assertEqual(len(viewer.get("/api/transactions").json),1)
+        self.assertEqual(len(self.c.get("/api/transactions").json),1)
+
+    def test_recovery_and_consolidation(self):
+        client = self.client("editor2")
+        old = client.get("/api/me").json["uid"]
+        with self.db:
+            self.db.execute("INSERT INTO wechat_identities VALUES (?,?,?)", ("test-app", "test-user", old))
+        self.c.delete(f"/api/member-accounts/{old}")
+        client = self.client("editor2")
+        book = client.get("/api/bootstrap").json
+        tx = dict(self.tx, member_id=book["currentUser"]["member_id"], account_id=book["accounts"][0]["id"],category_id=None)
+        self.assertEqual(client.post("/api/transactions",json=tx).status_code,201)
+        data = {"password":self.password, "username":"editor2", "other_password":self.password}
+        preview = self.c.post("/api/me/consolidate",json=data).json
+        self.assertNotIn("balance",preview)
+        self.assertEqual(self.c.post("/api/me/consolidate",json=dict(data,copy=True)).status_code,400)
+        result = self.c.post("/api/me/consolidate",json=dict(data,confirm=True,revision=preview["revision"]))
+        self.assertEqual(result.status_code,200,result.json)
+        self.assertEqual(client.get("/api/me").status_code,401)
+        self.assertEqual(self.c.get("/api/transactions").json,[])
+        self.sync_csrf(self.c)
+        archive = self.c.get("/api/me").json["archives"][0]
+        self.assertEqual(self.c.get("/api/merges/items").json["items"],[])
+        url = "/api/me/archives/%s/restore" % archive["id"]
+        self.assertEqual(self.client("viewer2").post(url,json={}).status_code,403)
+        for _ in range(2):
+            self.assertEqual(self.c.post(url,json={}).status_code,200)
+        self.assertEqual(len(self.c.get("/api/merges/items").json["items"]),1)
+        self.assertEqual(self.c.get("/api/transactions").json,[])
+        self.assertTrue(self.c.get("/api/bootstrap").json["currentUser"]["wechat_bound"])
+        code = self.c.post("/api/me/recovery",json={"password":self.password}).json["code"]
+        with self.c.session_transaction() as session:
+            csrf = session["csrf"]
+        result = self.c.post("/login/recover",data={"code":code,"new_password":"recovery-test-pw","_csrf":csrf})
+        self.assertEqual(result.location,"/mobile")
+        self.assertEqual(self.scalar("SELECT count(*) FROM recovery_codes"),0)
 
     def test_household_reference_integrity(self):
         other = self.scalar("SELECT min(id) FROM accounts WHERE household_id=3")

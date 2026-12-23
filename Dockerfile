@@ -18,7 +18,7 @@ RUN apt-get update \
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt gunicorn==23.0.0
 
-COPY app.py ledger_files.py ledger_reports.py ./
+COPY app.py family.py ledger_files.py ledger_logs.py ledger_reports.py ./
 COPY templates/ templates/
 COPY static/ static/
 
